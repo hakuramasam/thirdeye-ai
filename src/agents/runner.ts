@@ -576,7 +576,7 @@ async function runAgentInner(
                   `Artifact ${read.artifact.id} (kind: ${read.artifact.kind}, title: ${read.artifact.title}, version: ${read.artifact.version})`,
                   read.content,
                   read.truncated ? `[truncated; continue with offset ${read.next_offset}]` : '[end of artifact]',
-                ].join('\\n\\n')
+                ].join('\n\n')
               }
             } else if (tc.function.name === 'repo_write' && canWrite) {
               result = await runRepoWrite(args)
