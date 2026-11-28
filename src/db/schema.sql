@@ -647,9 +647,11 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   owner_agent_id text,                                   -- set by the claim, null while queued
   status         text NOT NULL DEFAULT 'queued'
                  CHECK (status IN ('queued','in_progress','blocked','review','completed','failed','cancelled')),
+  CONSTRAINT agent_tasks_queued_unowned CHECK (status <> 'queued' OR owner_agent_id IS NULL),
+  CONSTRAINT agent_tasks_active_owned CHECK (status NOT IN ('in_progress','review','completed','failed') OR owner_agent_id IS NOT NULL),
   priority       text,
-  parent_task_id text,                                   -- the task this one was split out of
-  attempt        integer NOT NULL DEFAULT 1,             -- 1 = first pass; >1 means rework
+  parent_task_id text REFERENCES agent_tasks(id),       -- the task this one was split out of
+  attempt        integer NOT NULL DEFAULT 1 CHECK (attempt >= 1), -- 1 = first pass; >1 means rework
   artifacts      jsonb NOT NULL DEFAULT '[]'::jsonb,     -- addresses of what this task produced
   result         jsonb,                                  -- what completion recorded
   error          text,                                   -- why the last attempt failed
