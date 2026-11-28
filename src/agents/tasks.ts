@@ -53,10 +53,10 @@ export type AgentTaskRow = {
   artifacts: unknown
   result: unknown
   error: string | null
-  created_at: string
-  updated_at: string | null
-  started_at: string | null
-  completed_at: string | null
+  created_at: string | Date
+  updated_at: string | Date | null
+  started_at: string | Date | null
+  completed_at: string | Date | null
 }
 
 export type CreateTaskInput = {
@@ -66,8 +66,6 @@ export type CreateTaskInput = {
   instruction: string
   pipelineId?: string | null
   stageId?: string | null
-  /** Usually null: the claim sets the owner, so create cannot pre-assign a job to two agents. */
-  ownerAgentId?: string | null
   priority?: string | null
   parentTaskId?: string | null
   /** Artifact addresses already known at creation. Normally empty; completion fills it in. */
@@ -81,7 +79,7 @@ export type CreateTaskInput = {
  * Distinct from a database error: this means the request was understood and is not allowed.
  */
 export class TaskConflictError extends Error {
-  code: 'invalid_input' | 'not_found' | 'not_in_progress' | 'terminal'
+  code: 'invalid_input' | 'not_found' | 'not_in_progress' | 'terminal' | 'idempotency_conflict'
   status: string | null
 
   constructor(code: TaskConflictError['code'], message: string, status: string | null = null) {
@@ -114,28 +112,38 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
   const instruction = required(input.instruction, 'an instruction')
   const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : newTaskId()
 
+  const pipelineId = input.pipelineId ?? null
+  const stageId = input.stageId ?? null
+  const priority = input.priority ?? null
+  const parentTaskId = input.parentTaskId ?? null
+  const artifacts = input.artifacts ?? []
   const row = (await one(
     `INSERT INTO agent_tasks
-       (id, correlation_id, pipeline_id, stage_id, title, instruction, owner_agent_id,
+       (id, correlation_id, pipeline_id, stage_id, title, instruction,
         status, priority, parent_task_id, attempt, artifacts)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,1,$10::jsonb)
+     VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,$9::jsonb)
+     ON CONFLICT (id) DO NOTHING
      RETURNING *`,
-    [
-      id,
-      correlationId,
-      input.pipelineId ?? null,
-      input.stageId ?? null,
-      title,
-      instruction,
-      input.ownerAgentId ?? null,
-      input.priority ?? null,
-      input.parentTaskId ?? null,
-      JSON.stringify(input.artifacts ?? []),
-    ]
+    [id, correlationId, pipelineId, stageId, title, instruction, priority, parentTaskId, JSON.stringify(artifacts)]
   )) as AgentTaskRow | null
 
-  if (!row) throw new TaskConflictError('not_found', `task ${id} was not created`)
-  return row
+  if (row) return row
+
+  // A stable caller-supplied id makes retries safe, but only for the same immutable request.
+  // A duplicate id with a different payload is a conflict, never an overwrite.
+  const existing = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [id])) as AgentTaskRow | null
+  if (!existing) throw new TaskConflictError('not_found', `task ${id} was not created`)
+  const existingArtifacts = typeof existing.artifacts === 'string' ? JSON.parse(existing.artifacts) : existing.artifacts
+  const same = existing.correlation_id === correlationId
+    && existing.pipeline_id === pipelineId
+    && existing.stage_id === stageId
+    && existing.title === title
+    && existing.instruction === instruction
+    && existing.priority === priority
+    && existing.parent_task_id === parentTaskId
+    && JSON.stringify(existingArtifacts) === JSON.stringify(artifacts)
+  if (!same) throw new TaskConflictError('idempotency_conflict', `task id ${id} already exists with a different payload`)
+  return existing
 }
 
 /**
@@ -169,17 +177,18 @@ export async function claimTask(id: string, ownerAgentId: string): Promise<Agent
  * completed, or failed cannot be marked complete by a late caller. A refusal distinguishes a
  * missing row from a row in the wrong state, because those are different bugs.
  */
-export async function completeTask(id: string, result: unknown): Promise<AgentTaskRow> {
+export async function completeTask(id: string, result: unknown, artifacts?: unknown[]): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const row = (await one(
     `UPDATE agent_tasks
         SET status = 'completed',
             result = $2::jsonb,
+            artifacts = COALESCE($3::jsonb, artifacts),
             completed_at = now(),
             updated_at = now()
       WHERE id = $1 AND status = 'in_progress'
       RETURNING *`,
-    [taskId, JSON.stringify(result ?? null)]
+    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts)]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'complete')
@@ -203,12 +212,43 @@ export async function failTask(id: string, error: string): Promise<AgentTaskRow>
             error = $2,
             attempt = attempt + 1,
             updated_at = now()
-      WHERE id = $1 AND status NOT IN ('completed','cancelled')
+      WHERE id = $1 AND status = 'in_progress'
       RETURNING *`,
     [taskId, reason]
   )) as AgentTaskRow | null
   if (row) return row
-  throw await refusal(taskId, 'terminal', 'fail')
+  throw await refusal(taskId, 'not_in_progress', 'fail')
+}
+
+/**
+ * Claim the next available task from the queue. The row lock and update live in one statement:
+ * competing workers skip a row already locked by another claimant and cannot receive the same id.
+ */
+export async function claimNextTask(ownerAgentId: string, pipelineId?: string | null): Promise<AgentTaskRow | null> {
+  const owner = required(ownerAgentId, 'an owner agent id')
+  return (await one(
+    `WITH candidate AS (
+       SELECT id
+         FROM agent_tasks
+        WHERE status IN ('queued','blocked')
+          AND ($2::text IS NULL OR pipeline_id = $2)
+        ORDER BY CASE priority
+          WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4
+        END, created_at, id
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+     )
+     UPDATE agent_tasks AS task
+        SET status = 'in_progress',
+            owner_agent_id = $1,
+            started_at = COALESCE(task.started_at, now()),
+            updated_at = now()
+       FROM candidate
+      WHERE task.id = candidate.id
+        AND task.status IN ('queued','blocked')
+      RETURNING task.*`,
+    [owner, pipelineId ?? null]
+  )) as AgentTaskRow | null
 }
 
 /** Every task in one pipeline, oldest first, so a pipeline reads as the sequence it was. */
@@ -229,10 +269,10 @@ async function refusal(taskId: string, code: 'not_in_progress' | 'terminal', ver
   const row = (await one(`SELECT status FROM agent_tasks WHERE id = $1`, [taskId])) as { status: string } | null
   if (!row) return new TaskConflictError('not_found', `no task ${taskId} to ${verb}`, null)
   const status = String(row.status)
-  if (code === 'terminal') {
+  if (TERMINAL_STATUSES.includes(status as TaskStatus)) {
     return new TaskConflictError('terminal', `task ${taskId} is ${status}; a terminal task cannot ${verb}`, status)
   }
-  return new TaskConflictError('not_in_progress', `task ${taskId} is ${status}, not in_progress; refusing to ${verb}`, status)
+  return new TaskConflictError(code, `task ${taskId} is ${status}, not in_progress; refusing to ${verb}`, status)
 }
 
 /** True when the state can never change again. Exposed so callers do not re-derive the list. */
