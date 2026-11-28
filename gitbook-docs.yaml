@@ -1,0 +1,32 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: Thirdeye AI
+  structure:
+    - type: section
+      key: section-platform-documentation
+      title: Platform Documentation
+      path: platform
+      icon: book-open
+      children:
+        - type: space
+          key: space-platform-documentation
+          title: Thirdeye AI Platform Docs
+          path: thirdeye-ai-platform
+          default: true
+          content:
+            directory: ./docs
+            language: en
+    - type: section
+      key: section-agent-development
+      title: Agent Development Team
+      path: agent-development
+      icon: users
+      children:
+        - type: space
+          key: space-agent-team-handbook
+          title: Agent Team Handbook
+          path: agent-team-handbook
+          default: true
+          content:
+            directory: ./team
+            language: en
