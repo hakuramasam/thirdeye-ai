@@ -7,6 +7,7 @@ site:
       title: Platform Documentation
       path: platform
       icon: book-open
+      default: true
       children:
         - type: space
           key: space-platform-documentation
