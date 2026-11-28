@@ -1,3 +1,6 @@
+delete process.env.PREVIEW_DATABASE_URL
+delete process.env.DATABASE_URL
+delete process.env.DATABASE_URL_UNPOOLED
 process.env.PGLITE_DIR = 'memory://'
 
 import { describe, it, before, after } from 'node:test'
@@ -13,6 +16,7 @@ const {
   listTasksByPipeline,
   newTaskId,
   TaskConflictError,
+  claimNextTask,
 } = await import('../src/agents/tasks.js')
 
 /**
@@ -163,6 +167,94 @@ describe('PH2-004 durable task spine', () => {
     const times = rows.map((r) => new Date(r.created_at).getTime())
     assert.deepEqual(times, [...times].sort((x, y) => x - y), 'rows must be oldest first')
   })
+
+
+  it('replays an idempotent task creation and rejects a mismatched payload', async () => {
+    const id = newTaskId()
+    const input = {
+      id, correlationId, title: 'idempotent task',
+      instruction: 'same stable request', pipelineId, stageId: 'test',
+    }
+    const first = await createTask(input)
+    const replay = await createTask(input)
+    assert.equal(replay.id, first.id)
+    assert.equal(replay.created_at instanceof Date || typeof replay.created_at === 'string', true)
+    await assert.rejects(
+      () => createTask({ ...input, title: 'different request' }),
+      (err: any) => err instanceof TaskConflictError && err.code === 'idempotency_conflict'
+    )
+  })
+
+  it('persists artifact references when completing a task', async () => {
+    const task = await make()
+    await claimTask(task.id, 'agent_qa')
+    const done = await completeTask(task.id, { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
+    assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
+  })
+
+  it('only fails a task after it has been claimed, and cannot fail it twice', async () => {
+    const task = await make()
+    await assert.rejects(
+      () => failTask(task.id, 'must not fail queued work'),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const untouched = await one('SELECT status, attempt FROM agent_tasks WHERE id = $1', [task.id]) as any
+    assert.equal(untouched.status, 'queued')
+    assert.equal(untouched.attempt, 1)
+    await claimTask(task.id, 'agent_qa')
+    await failTask(task.id, 'first attempt failed')
+    await assert.rejects(
+      () => failTask(task.id, 'duplicate failure'),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const failed = await one('SELECT status, attempt, error FROM agent_tasks WHERE id = $1', [task.id]) as any
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.attempt, 2)
+    assert.equal(failed.error, 'first attempt failed')
+  })
+
+  it('rejects invalid parent references, attempts, and ownership states at the database boundary', async () => {
+    const missingParent = newTaskId()
+    await assert.rejects(() => query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, parent_task_id)
+       VALUES ($1,$2,'child','work',$3)`,
+      [newTaskId(), correlationId, missingParent]
+    ))
+    await assert.rejects(() => query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, attempt)
+       VALUES ($1,$2,'bad attempt','work',0)`,
+      [newTaskId(), correlationId]
+    ))
+    await assert.rejects(() => query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, owner_agent_id)
+       VALUES ($1,$2,'queued but owned','work','agent_qa')`,
+      [newTaskId(), correlationId]
+    ))
+    await assert.rejects(() => query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, status)
+       VALUES ($1,$2,'in progress but unowned','work','in_progress')`,
+      [newTaskId(), correlationId]
+    ))
+  })
+
+  it('lets concurrent queue workers claim different rows without double-claiming', async () => {
+    const a = await make({ title: 'queue item a' })
+    const b = await make({ title: 'queue item b' })
+    const [oneClaim, twoClaim] = await Promise.all([
+      claimNextTask('agent_qa', pipelineId),
+      claimNextTask('agent_backend', pipelineId),
+    ])
+    assert.ok(oneClaim && twoClaim)
+    assert.notEqual(oneClaim!.id, twoClaim!.id)
+    assert.deepEqual(new Set([oneClaim!.id, twoClaim!.id]), new Set([a.id, b.id]))
+    const rows = await one(
+      `SELECT count(*)::int AS n FROM agent_tasks
+       WHERE id IN ($1,$2) AND status = 'in_progress'`,
+      [a.id, b.id]
+    ) as any
+    assert.equal(rows.n, 2)
+  })
+
 
   it('generates distinct addresses', () => {
     assert.notEqual(newTaskId(), newTaskId())
