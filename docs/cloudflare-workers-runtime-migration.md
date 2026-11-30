@@ -59,3 +59,24 @@ The current app has Node-specific dependencies and behaviors that need explicit 
 ## Exit criteria
 
 A staging release is not considered migrated until the Worker build passes, the Hyperdrive probe succeeds from the deployed Worker, reviewed migrations are present, read-only API contract tests pass, and QA plus SENTINEL independently approve the exact same commit SHA. Production cutover is a separate approval.
+
+## Versioned staging migrations
+
+The staging Neon database `thirdeye-ai-cloudflare-staging` was initially empty and has now received these reviewed migrations, each in its own transaction:
+
+| Version | File | Contents |
+| --- | --- | --- |
+| 0001 | `migrations/0001_core_schema.sql` | Additive tables, columns and indexes; 98 SQL statements including the migration ledger |
+| 0002 | `migrations/0002_seed_model_catalog.sql` | Deterministic 12-row model catalogue upsert |
+| 0003 | `migrations/0003_agent_audit_append_only.sql` | Append-only audit trigger and function |
+
+The database records version, Git blob checksum and applied timestamp in `schema_migrations`. The legacy `src/db/schema.sql` is not executed at Worker startup. Its retired-catalogue DELETE was deliberately excluded; the seed is a separate versioned migration.
+
+The staging API flags are now set to true, but the Worker has not yet been deployed with this branch. The Worker adapter's default-deny route gate permits only these GET/HEAD read-only routes after deployment:
+
+- `/api/models/public`
+- `/api/partner/capabilities`
+- `/api/.well-known/agent-card.json`
+- `/.well-known/agent-card.json`
+
+All other API routes are denied, including agent execution, inference, cron and financial mutations. Keep those gates in place through the initial read-only validation.
