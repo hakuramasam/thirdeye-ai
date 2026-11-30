@@ -58,7 +58,7 @@ const STAGING_READ_ONLY_ROUTES = new Set([
   '/.well-known/agent-card.json',
 ]);
 
-function isBlockedStagingAction(request: Request, pathname: string): boolean {
+export function isBlockedStagingAction(request: Request, pathname: string): boolean {
   const method = request.method.toUpperCase();
   if (method === 'OPTIONS') return false;
   return method !== 'GET' && method !== 'HEAD' || !STAGING_READ_ONLY_ROUTES.has(pathname);
