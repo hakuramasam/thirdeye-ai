@@ -51,13 +51,17 @@ async function databaseProbe(connectionString: string): Promise<{ ok: boolean; m
   }
 }
 
+const STAGING_READ_ONLY_ROUTES = new Set([
+  '/api/models/public',
+  '/api/partner/capabilities',
+  '/api/.well-known/agent-card.json',
+  '/.well-known/agent-card.json',
+]);
+
 function isBlockedStagingAction(request: Request, pathname: string): boolean {
   const method = request.method.toUpperCase();
-  if (pathname === '/api/cron/agents' || /^\/api\/agents\/[^/]+\/run$/.test(pathname)) return true;
-  if (['/api/v1/chat/completions', '/api/v1/embeddings', '/api/v1/responses'].includes(pathname)) return true;
-
-  const financialPath = /^\/api\/(credits|redeem|deposits|payments|admin\/credit|antseed)(\/|$)/.test(pathname);
-  return financialPath && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  if (method === 'OPTIONS') return false;
+  return method !== 'GET' && method !== 'HEAD' || !STAGING_READ_ONLY_ROUTES.has(pathname);
 }
 
 export default {
