@@ -99,6 +99,7 @@ export default {
         apiEnabled: bindings.STAGING_API_ENABLED === 'true',
         agentExecution: false,
         paymentWrites: false,
+        productionDatabaseWrites: false,
       }, ok ? 200 : 503);
     }
 
