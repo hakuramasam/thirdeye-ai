@@ -1,0 +1,36 @@
+name: Cloudflare Workers staging validation
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "wrangler.staging.jsonc"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/cloudflare-workers-staging.yml"
+  push:
+    branches:
+      - "feature/cloudflare-workers-api-runtime"
+    paths:
+      - "src/**"
+      - "wrangler.staging.jsonc"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/cloudflare-workers-staging.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  worker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx --yes wrangler@4 deploy --config wrangler.staging.jsonc --dry-run
