@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deriveProviderName } from '../src/providers/index.js'
+
+// Set the staging provider key before importing env.ts, which snapshots process.env at module load.
+process.env.PROV_HUGGINGFACE_API_KEY = 'test-huggingface-key'
+
+const { deriveProviderName } = await import('../src/providers/index.js')
+const { env } = await import('../src/lib/env.js')
 
 test('Hugging Face endpoint models use the stable huggingface credential namespace', () => {
   const model = {
@@ -13,4 +18,8 @@ test('Hugging Face endpoint models use the stable huggingface credential namespa
     enabled: true,
   }
   assert.equal(deriveProviderName(model), 'huggingface')
+})
+
+test('PROV_HUGGINGFACE_API_KEY is resolved into the platform provider key map', () => {
+  assert.equal(env.providerKeys.huggingface, 'test-huggingface-key')
 })
