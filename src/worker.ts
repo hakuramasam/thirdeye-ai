@@ -54,6 +54,7 @@ async function databaseProbe(connectionString: string): Promise<{ ok: boolean; m
 function isBlockedStagingAction(request: Request, pathname: string): boolean {
   const method = request.method.toUpperCase();
   if (pathname === '/api/cron/agents' || /^\/api\/agents\/[^/]+\/run$/.test(pathname)) return true;
+  if (['/api/v1/chat/completions', '/api/v1/embeddings', '/api/v1/responses'].includes(pathname)) return true;
 
   const financialPath = /^\/api\/(credits|redeem|deposits|payments|admin\/credit|antseed)(\/|$)/.test(pathname);
   return financialPath && !['GET', 'HEAD', 'OPTIONS'].includes(method);
