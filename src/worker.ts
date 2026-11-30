@@ -89,7 +89,8 @@ export default {
         sessionSecret: bindings.SESSION_SECRET,
         masterKey: bindings.MASTER_KEY,
       });
-      const schemaReady = bindings.STAGING_SCHEMA_READY === 'true';\n      const ok = problems.length === 0 && database.ok && schemaReady;
+      const schemaReady = bindings.STAGING_SCHEMA_READY === 'true';
+      const ok = problems.length === 0 && database.ok && schemaReady;
       return json({
         ok,
         environment: 'staging',
