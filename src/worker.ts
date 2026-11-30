@@ -74,8 +74,8 @@ export default {
         ok: true,
         environment: 'staging',
         agentExecution: false,
-        paymentWrites: false,
-        databaseWrites: false,
+        paymentWrites: false,\n        productionDatabaseWrites: false,
+        productionDatabaseWrites: false,
       });
     }
 
@@ -89,13 +89,13 @@ export default {
         sessionSecret: bindings.SESSION_SECRET,
         masterKey: bindings.MASTER_KEY,
       });
-      const ok = problems.length === 0 && database.ok;
+      const schemaReady = bindings.STAGING_SCHEMA_READY === 'true';\n      const ok = problems.length === 0 && database.ok && schemaReady;
       return json({
         ok,
         environment: 'staging',
         config: { ok: problems.length === 0, problems },
         database,
-        schemaReady: bindings.STAGING_SCHEMA_READY === 'true',
+        schemaReady,
         apiEnabled: bindings.STAGING_API_ENABLED === 'true',
         agentExecution: false,
         paymentWrites: false,
