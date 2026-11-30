@@ -8,8 +8,8 @@
   "vars": {
     "NODE_ENV": "production",
     "THIRDEYE_WORKER_RUNTIME": "true",
-    "STAGING_API_ENABLED": "false",
-    "STAGING_SCHEMA_READY": "false"
+    "STAGING_API_ENABLED": "true",
+    "STAGING_SCHEMA_READY": "true"
   },
   "hyperdrive": [
     {
