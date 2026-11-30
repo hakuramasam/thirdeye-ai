@@ -74,7 +74,8 @@ export default {
         ok: true,
         environment: 'staging',
         agentExecution: false,
-        paymentWrites: false,\n        productionDatabaseWrites: false,
+        paymentWrites: false,
+        productionDatabaseWrites: false,
       });
     }
 
