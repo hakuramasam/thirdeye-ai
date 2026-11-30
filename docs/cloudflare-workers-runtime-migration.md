@@ -80,3 +80,16 @@ The staging API flags are now set to true, but the Worker has not yet been deplo
 - `/.well-known/agent-card.json`
 
 All other API routes are denied, including agent execution, inference, cron and financial mutations. Keep those gates in place through the initial read-only validation.
+
+## Deployment prerequisite: Workers Builds token
+
+The Cloudflare GitHub repository connection is established for `hakuramasam/thirdeye-ai`, and the staging Worker tag is known. Cloudflare's current OAuth connection can manage the Worker and its secrets, but it cannot create/list user API tokens. A Workers Builds token must therefore be created once in the dashboard before the Git-backed build configuration can be registered.
+
+In Cloudflare Dashboard:
+
+1. Open **Workers & Pages** and select `thirdeye-ai-staging`.
+2. Open **Settings → Builds → API token**.
+3. Create a dedicated token named `thirdeye-ai-staging-build` (or select an existing dedicated token for this Worker).
+4. Do not paste the token value into chat. Once created, tell the operator it is ready; the build-token UUID can be retrieved through the connected Cloudflare account and used to finish the staging-only build configuration.
+
+The build configuration will watch only `feature/cloudflare-workers-api-runtime`, keep Previews disabled, and deploy only the `thirdeye-ai-staging` Worker.
