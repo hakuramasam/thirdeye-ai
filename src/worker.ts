@@ -16,7 +16,7 @@ type WorkerEnv = Record<string, unknown> & {
   STAGING_SCHEMA_READY?: string;
 };
 
-let appPromise: Promise<{ default: { fetch: (request: Request) => Promise<Response> } }> | null = null;
+let appPromise: Promise<{ default: { fetch: (request: Request) => Response | Promise<Response> } }> | null = null;
 let poolPromise: Promise<any> | null = null;
 
 function applyRuntimeEnvironment(bindings: WorkerEnv): void {
@@ -122,8 +122,7 @@ export default {
       return json({ error: 'staging_action_disabled', message: 'Agent execution and financial writes are disabled in this staging runtime.' }, 403);
     }
 
-    appPromise ??= import('./app.js');
-    const app = await appPromise;
-    return app.default.fetch(request);
+    const appModule = await (appPromise ??= import('./app.js'));
+    return await appModule.default.fetch(request);
   },
 };
