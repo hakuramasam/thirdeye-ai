@@ -1,7 +1,31 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "thirdeye-ai",
-  "main": "src/app.ts",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-11-23",
-  "previews": {}
+  "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
+  "vars": {
+    "THIRDEYE_RUNTIME": "cloudflare-worker",
+    "NODE_ENV": "production",
+    "APP_ENV": "production"
+  },
+  "env": {
+    "staging": {
+      "name": "thirdeye-ai-staging",
+      "vars": {
+        "THIRDEYE_RUNTIME": "cloudflare-worker",
+        "NODE_ENV": "production",
+        "APP_ENV": "staging"
+      },
+      "hyperdrive": [
+        {
+          "binding": "STAGING_DB",
+          "id": "422397ae2929427c87ad5f9a49d65f2d"
+        }
+      ],
+      "triggers": {
+        "crons": ["*/5 * * * *"]
+      }
+    }
+  }
 }
