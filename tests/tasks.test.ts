@@ -105,7 +105,7 @@ describe('PH2-004 durable task spine', () => {
   it('completes an in_progress task and stores the result', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, { verdict: 'pass', tests: 12 })
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 })
     assert.equal(done.status, 'completed')
     assert.deepEqual(done.result, { verdict: 'pass', tests: 12 })
     assert.ok(done.completed_at, 'completion must stamp completed_at')
@@ -118,7 +118,7 @@ describe('PH2-004 durable task spine', () => {
   it('refuses to complete a queued task', async () => {
     const task = await make()
     await assert.rejects(
-      () => completeTask(task.id, { verdict: 'pass' }),
+      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }),
       (err: any) => {
         assert.ok(err instanceof TaskConflictError)
         assert.equal(err.code, 'not_in_progress')
@@ -135,7 +135,7 @@ describe('PH2-004 durable task spine', () => {
   it('records a failure and increments the attempt counter', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const failed = await failTask(task.id, 'focused suite failed: 2 of 12')
+    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12')
     assert.equal(failed.status, 'failed')
     assert.equal(failed.error, 'focused suite failed: 2 of 12')
     assert.equal(failed.attempt, 2, 'a failed attempt must be counted as rework')
@@ -188,23 +188,23 @@ describe('PH2-004 durable task spine', () => {
   it('persists artifact references when completing a task', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
     assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
   })
 
   it('only fails a task after it has been claimed, and cannot fail it twice', async () => {
     const task = await make()
     await assert.rejects(
-      () => failTask(task.id, 'must not fail queued work'),
+      () => failTask(task.id, 'agent_qa', 'must not fail queued work'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const untouched = await one('SELECT status, attempt FROM agent_tasks WHERE id = $1', [task.id]) as any
     assert.equal(untouched.status, 'queued')
     assert.equal(untouched.attempt, 1)
     await claimTask(task.id, 'agent_qa')
-    await failTask(task.id, 'first attempt failed')
+    await failTask(task.id, 'agent_qa', 'first attempt failed')
     await assert.rejects(
-      () => failTask(task.id, 'duplicate failure'),
+      () => failTask(task.id, 'agent_qa', 'duplicate failure'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const failed = await one('SELECT status, attempt, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -238,11 +238,14 @@ describe('PH2-004 durable task spine', () => {
   })
 
   it('lets concurrent queue workers claim different rows without double-claiming', async () => {
-    const a = await make({ title: 'queue item a' })
-    const b = await make({ title: 'queue item b' })
+    // Earlier tests intentionally leave queued tasks in the suite pipeline. Keep this race
+    // fixture on its own pipeline so workers can only claim these two rows.
+    const queuePipelineId = `pipe_queue_race_${randomUUID()}`
+    const a = await make({ title: 'queue item a', pipelineId: queuePipelineId })
+    const b = await make({ title: 'queue item b', pipelineId: queuePipelineId })
     const [oneClaim, twoClaim] = await Promise.all([
-      claimNextTask('agent_qa', pipelineId),
-      claimNextTask('agent_backend', pipelineId),
+      claimNextTask('agent_qa', queuePipelineId),
+      claimNextTask('agent_backend', queuePipelineId),
     ])
     assert.ok(oneClaim && twoClaim)
     assert.notEqual(oneClaim!.id, twoClaim!.id)
@@ -255,6 +258,37 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(rows.n, 2)
   })
 
+  it('refuses completion and failure from anyone other than the claimed owner', async () => {
+    const task = await make()
+    await claimTask(task.id, 'agent_qa')
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await assert.rejects(
+      () => failTask(task.id, 'agent_backend', 'forged failure'),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const unchanged = await one('SELECT status, owner_agent_id, result, error FROM agent_tasks WHERE id = $1', [task.id]) as any
+    assert.equal(unchanged.status, 'in_progress')
+    assert.equal(unchanged.owner_agent_id, 'agent_qa')
+    assert.equal(unchanged.result, null)
+    assert.equal(unchanged.error, null)
+    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' })
+    assert.equal(completed.status, 'completed')
+  })
+
+  it('replays creation after completion even when execution artifacts have changed', async () => {
+    const id = newTaskId()
+    const input = { id, correlationId, title: 'replay after completion', instruction: 'immutable request', pipelineId }
+    const created = await createTask(input)
+    await claimTask(created.id, 'agent_qa')
+    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'])
+    const replay = await createTask(input)
+    assert.equal(replay.id, created.id)
+    assert.equal(replay.status, 'completed')
+    assert.deepEqual(replay.artifacts, ['art_completed_output'])
+  })
 
   it('generates distinct addresses', () => {
     assert.notEqual(newTaskId(), newTaskId())
