@@ -124,9 +124,9 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
   const artifacts = input.artifacts ?? []
   const row = (await one(
     `INSERT INTO agent_tasks
-       (id, correlation_id, pipeline_id, stage_id, title, instruction,
+       (id, correlation_id, pipeline_id, stage_id, title, instruction, user_context,
         status, priority, parent_task_id, attempt, artifacts)
-     VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,$9::jsonb)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,1,$10::jsonb)
      ON CONFLICT (id) DO NOTHING
      RETURNING *`,
     [id, correlationId, pipelineId, stageId, title, instruction, userContext, priority, parentTaskId, JSON.stringify(artifacts)]
