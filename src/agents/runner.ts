@@ -472,9 +472,24 @@ async function runAgentInner(
   tools.push(READ_ARTIFACT_TOOL)
   if ((agent as any).can_delegate) tools.push(DELEGATE_TOOL)
   if (agent.x402_enabled) tools.push(HTTP_FETCH_TOOL)
-  // Write is granted per run, not per agent row: an orchestrator may hand one task write
-  // authority and withhold it from the next, so the grant travels with the run.
-  const canWrite = deps.allowWrite ?? ((agent as any).repo_access === 'write')
+  // A persisted agent-row permission is never a write grant. The run must carry an
+  // explicit grant, the agent must be in the repository-access roster, and the durable task
+  // must currently be in progress and owned by this exact agent. Missing schema/read failures
+  // fail closed, which keeps writes disabled until the task spine is actually migrated.
+  let canWrite = false
+  if (deps.allowWrite === true && deps.taskId && hasRepoAccess((agent as any).repo_access)) {
+    try {
+      const ownedTask = await one(
+        `SELECT id FROM agent_tasks
+          WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $2
+          LIMIT 1`,
+        [deps.taskId, agent.id]
+      )
+      canWrite = Boolean(ownedTask)
+    } catch {
+      canWrite = false
+    }
+  }
   if (hasRepoAccess((agent as any).repo_access)) tools.push(REPO_TOOL)
   if (canWrite) tools.push(REPO_WRITE_TOOL)
 
@@ -563,7 +578,34 @@ async function runAgentInner(
           let denied: string | null = null
           try {
             const args = JSON.parse(tc.function.arguments || '{}')
-            if (tc.function.name === 'repo_write' && canWrite) {
+            if (tc.function.name === 'read_artifact') {
+              // Built-in handoff reader: do not route this advertised tool through MCP fallback.
+              // The registry scopes by the authenticated user; normalize untrusted pagination
+              // before calling it so NaN/Infinity cannot produce empty or unbounded slices.
+              const requestedOffset = Number(args.offset ?? 0)
+              const requestedLimit = Number(args.limit ?? MAX_ARTIFACT_READ_CHARS)
+              const offset = Number.isFinite(requestedOffset)
+                ? Math.max(0, Math.floor(requestedOffset))
+                : 0
+              const limit = Number.isFinite(requestedLimit)
+                ? Math.min(MAX_ARTIFACT_READ_CHARS, Math.max(1, Math.floor(requestedLimit)))
+                : MAX_ARTIFACT_READ_CHARS
+              const read = await readArtifactWindow(user.id, String(args.id ?? ''), { offset, limit })
+              if (!read.ok) {
+                denied = 'artifact_read_refused'
+                result = `Artifact read refused: ${read.message}`
+              } else {
+                result = `Artifact ${read.artifact.id} (${read.artifact.kind}, ${read.artifact.bytes} bytes)\\n${read.content}` +
+                  (read.truncated ? `\\n[artifact continues at offset ${read.next_offset}]` : '')
+                await createAuditEvent({
+                  ...audit,
+                  eventType: 'artifact.read',
+                  status: 'succeeded',
+                  artifactIds: [read.artifact.id],
+                  metadata: { offset, limit, truncated: read.truncated, bytes_returned: read.content.length },
+                }).catch(() => null)
+              }
+            } else if (tc.function.name === 'repo_write' && canWrite) {
               result = await runRepoWrite(args)
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)
