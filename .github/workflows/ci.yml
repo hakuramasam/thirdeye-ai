@@ -29,6 +29,9 @@ jobs:
           DATABASE_URL: ''
           DATABASE_URL_UNPOOLED: ''
         run: npm test
+      - name: Build Cloudflare Worker (staging dry run)
+        run: npx --yes wrangler@latest deploy --dry-run --env staging
+
       - name: No credentials in the diff
         shell: bash
         run: |
