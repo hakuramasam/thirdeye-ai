@@ -233,7 +233,7 @@ function instructionFor(stage: JobStage, input: OpenJobInput): string {
   if (stage.does) parts.push(stage.does)
   if (stage.gate) parts.push(`Gate: ${stage.gate}`)
   if (stage.contributors?.length) parts.push(`Contributors (declared parallel): ${stage.contributors.join(', ')}.`)
-  if (input.instruction && stage.n === 1) parts.push(`USER_ADDITIONAL_CONTEXT=${encodeUntrustedForPrompt(input.instruction)}.`)
+  if (input.instruction) parts.push(`USER_ADDITIONAL_CONTEXT=${encodeUntrustedForPrompt(input.instruction)}.`)
   return parts.join(' ')
 }
 
