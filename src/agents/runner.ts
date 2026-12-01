@@ -595,7 +595,7 @@ async function runAgentInner(
                 denied = 'artifact_read_refused'
                 result = `Artifact read refused: ${read.message}`
               } else {
-                result = `Artifact ${read.artifact.id} (${read.artifact.kind}, ${read.artifact.bytes} bytes)\\n${read.content}` +
+                result = read.content +
                   (read.truncated ? `\\n[artifact continues at offset ${read.next_offset}]` : '')
                 await createAuditEvent({
                   ...audit,
