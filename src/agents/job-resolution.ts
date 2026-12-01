@@ -20,6 +20,7 @@
  * build is a real limitation of the document's shape, not a claim that build is sequential.
  */
 
+import { createHash } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
@@ -120,6 +121,12 @@ export const JOB_RESOLUTION_PIPELINE_ID = JOB_RESOLUTION_WORKFLOW.id
 
 const STAGES: readonly JobStage[] = JOB_RESOLUTION_WORKFLOW.steps
 
+/** Stable per-job/per-stage identity makes dispatch retries resume the same durable row. */
+function jobTaskId(correlationId: string, stageId: string): string {
+  const digest = createHash('sha256').update(`${JOB_RESOLUTION_PIPELINE_ID}:${correlationId}:${stageId}`).digest('hex')
+  return `tsk_${digest.slice(0, 24)}`
+}
+
 export type StageOrderErrorCode =
   | 'task_not_found'
   | 'not_job_resolution'
@@ -130,6 +137,7 @@ export type StageOrderErrorCode =
   | 'not_in_progress'
   | 'walk_runaway'
   | 'owner_unavailable'
+  | 'stage_in_flight'
   | 'release_requires_owner_approval'
 
 /**
@@ -250,6 +258,7 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
     title: `${first.title} (${first.id})`,
     instruction: instructionFor(first, input),
     priority: input.priority ?? null,
+    id: jobTaskId(input.correlationId, first.id),
   })
   return { task, stage: first }
 }
@@ -332,7 +341,7 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
     const following = nextStage(stage.id)
     if (!following) return { completed, stage, next: null }
 
-    const nextTaskId = newTaskId()
+    const nextTaskId = jobTaskId(row.correlation_id, following.id)
     const inserted = await q(
       `INSERT INTO agent_tasks
          (id, correlation_id, pipeline_id, stage_id, title, instruction,
@@ -367,10 +376,41 @@ export async function dispatchJob(
   user: UserRow,
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
-  const opened = await openJob(input)
-  const stages: string[] = [opened.stage.id]
-  const rows: AgentTaskRow[] = [opened.task]
-  let cursor = opened.task
+  let existingRows = await readJob(input.correlationId)
+  let cursor: AgentTaskRow
+  if (existingRows.length === 0) {
+    const opened = await openJob(input)
+    cursor = opened.task
+    existingRows = [opened.task]
+  } else {
+    const frontier = await frontierStage(input.correlationId)
+    if (!frontier) return { correlationId: input.correlationId, stages: jobStageIds(), rows: existingRows, completed: true }
+    if (frontier.row?.status === 'in_progress') {
+      throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" is already claimed; do not dispatch it twice`)
+    }
+    if (frontier.row?.status === 'failed') {
+      return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
+    }
+    if (frontier.row) {
+      cursor = frontier.row
+    } else {
+      const prior = existingRows[existingRows.length - 1]
+      cursor = await createTask({
+        id: jobTaskId(input.correlationId, frontier.stage.id),
+        correlationId: input.correlationId,
+        pipelineId: JOB_RESOLUTION_PIPELINE_ID,
+        stageId: frontier.stage.id,
+        title: `${frontier.stage.title} (${frontier.stage.id})`,
+        instruction: instructionFor(frontier.stage, { correlationId: input.correlationId, title: input.title, instruction: input.instruction }),
+        priority: input.priority ?? prior?.priority ?? null,
+        parentTaskId: prior?.id ?? null,
+      })
+      existingRows = [...existingRows, cursor]
+    }
+  }
+  const stages: string[] = existingRows.filter((row) => row.status === 'completed').map((row) => String(row.stage_id))
+  if (!stages.includes(String(cursor.stage_id))) stages.push(String(cursor.stage_id))
+  const rows: AgentTaskRow[] = existingRows.slice(0, stages.length)
 
   for (;;) {
     if (stages.length > STAGES.length) {
