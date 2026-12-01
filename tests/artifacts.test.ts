@@ -192,6 +192,11 @@ describe('PH2-003 addressable artifacts', () => {
     assert.ok(toolMessage)
     assert.equal(toolMessage.content, payload)
     assert.doesNotMatch(toolMessage.content, /Unknown tool: read_artifact/)
+    const audit = await one(
+      `SELECT event_type, status FROM agent_audit_events WHERE run_id = $1 AND event_type = 'artifact.read' LIMIT 1`,
+      [result.runId]
+    )
+    assert.equal(audit?.status, 'succeeded')
   })
 
   it('does not expose another user artifact through read_artifact', async () => {
@@ -253,7 +258,7 @@ describe('PH2-003 addressable artifacts', () => {
   it('requires an explicitly granted run and an owned in-progress task before exposing repo_write', async () => {
     const agent = (await one(
       `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
-       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'write',100000,2) RETURNING *`,
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'read',100000,2) RETURNING *`,
       [`tdt_owner_${randomUUID().slice(0, 8)}`, user.id]
     )) as AgentRow
     const taskId = `tsk_${randomUUID().replace(/-/g, '').slice(0, 24)}`
