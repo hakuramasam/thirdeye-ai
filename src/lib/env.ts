@@ -32,8 +32,8 @@ const baseEnv = {
    * Optional local/preview Postgres URL. Cloudflare Worker requests use the request-scoped
    * Hyperdrive binding from src/lib/runtime-context.ts instead of a process-global URL.
    */
-  databaseUrl: process.env.STAGING_DATABASE_URL || process.env.DATABASE_URL || '',
-  databaseUrlVar: process.env.STAGING_DATABASE_URL ? 'STAGING_DATABASE_URL' : 'DATABASE_URL',
+  databaseUrl: process.env.PREVIEW_DATABASE_URL || process.env.STAGING_DATABASE_URL || process.env.DATABASE_URL || '',
+  databaseUrlVar: process.env.PREVIEW_DATABASE_URL ? 'PREVIEW_DATABASE_URL' : process.env.STAGING_DATABASE_URL ? 'STAGING_DATABASE_URL' : 'DATABASE_URL',
   pgliteDir: process.env.PGLITE_DIR ?? (process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' ? 'memory://' : '.data/thirdeye'),
 
   sessionSecret: process.env.SESSION_SECRET || 'thirdeye-dev-session-secret',
