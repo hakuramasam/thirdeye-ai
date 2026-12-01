@@ -151,10 +151,12 @@ describe('PH2-004 durable task spine', () => {
 
   it('expires and recovers a stale claim, while refusing a late heartbeat', async () => {
     const task = await make()
+    const other = await make({ pipelineId: `pipe_unrelated_${randomUUID()}` })
     await claimTask(task.id, 'agent_qa')
-    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [task.id])
+    await claimTask(other.id, 'agent_backend')
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id IN ($1,$2)`, [task.id, other.id])
     await assert.rejects(() => heartbeatTask(task.id, 'agent_qa'), (err: any) => err instanceof TaskConflictError)
-    const recovered = await recoverExpiredTasks(3)
+    const recovered = await recoverExpiredTasks(3, pipelineId)
     assert.equal(recovered.length, 1)
     assert.equal(recovered[0].id, task.id)
     assert.equal(recovered[0].status, 'blocked')
@@ -164,6 +166,8 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(reclaimed?.status, 'in_progress')
     assert.equal(reclaimed?.owner_agent_id, 'agent_backend')
     assert.ok(reclaimed?.lease_expires_at)
+    const unrelated = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [other.id]) as any
+    assert.equal(unrelated.status, 'in_progress', 'recovery must not cross pipeline boundaries')
   })
 
   it('lists only one pipeline, oldest first', async () => {
