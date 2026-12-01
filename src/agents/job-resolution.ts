@@ -22,8 +22,8 @@
 
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
-import { query, one } from '../db/index.js'
-import { createTask, claimTask, completeTask, failTask, type AgentTaskRow } from './tasks.js'
+import { query, one, tx } from '../db/index.js'
+import { createTask, claimTask, completeTask, failTask, newTaskId, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -263,62 +263,96 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * jump to `release` because it feels finished.
  */
 export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
-  const row = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [taskId])) as AgentTaskRow | null
-  if (!row) throw new StageOrderError('task_not_found', `no task ${taskId}`)
-  if (row.pipeline_id !== JOB_RESOLUTION_PIPELINE_ID) {
-    throw new StageOrderError('not_job_resolution', `task ${taskId} belongs to pipeline "${row.pipeline_id}", not ${JOB_RESOLUTION_PIPELINE_ID}`)
-  }
-
-  const stage = getJobStage(row.stage_id)
-  if (!stage) {
-    throw new StageOrderError('stage_unknown', `task ${taskId} names stage "${row.stage_id}", which the workflow does not declare`)
-  }
-
-  const frontier = await frontierStage(row.correlation_id)
-  if (!frontier) {
-    throw new StageOrderError('job_complete', `job ${row.correlation_id} has already completed every stage`)
-  }
-  if (frontier.stage.id !== stage.id) {
-    throw new StageOrderError(
-      'stage_out_of_order',
-      `stage "${stage.id}" is not the job's frontier ("${frontier.stage.id}" is unfinished); stages run in declared order and the next one is derived, never chosen`
+  return tx(async (q) => {
+    const locked = await q(
+      `SELECT * FROM agent_tasks
+        WHERE correlation_id = (SELECT correlation_id FROM agent_tasks WHERE id = $1)
+          AND pipeline_id = $2
+        ORDER BY created_at, id
+        FOR UPDATE`,
+      [taskId, JOB_RESOLUTION_PIPELINE_ID]
     )
-  }
+    const rows = locked.rows as AgentTaskRow[]
+    const row = rows.find((candidate) => candidate.id === taskId) ?? null
+    if (!row) throw new StageOrderError('task_not_found', `no job-resolution task ${taskId}`)
 
-  const accountableOwner = ownerAgentId ?? stage.owner
-  let current = row
-  if (current.status === 'queued' || current.status === 'blocked') {
-    const claimed = await claimTask(current.id, accountableOwner)
-    if (!claimed) {
-      throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker while this call advanced the job`)
+    const stage = getJobStage(row.stage_id)
+    if (!stage) throw new StageOrderError('stage_unknown', `task ${taskId} names unknown stage "${row.stage_id}"`)
+
+    const byStage = new Map(rows.map((candidate) => [String(candidate.stage_id), candidate]))
+    const frontier = STAGES.find((candidate) => {
+      const candidateRow = byStage.get(candidate.id)
+      return !candidateRow || candidateRow.status !== 'completed'
+    })
+    if (!frontier) throw new StageOrderError('job_complete', `job ${row.correlation_id} has already completed every stage`)
+    if (frontier.id !== stage.id) {
+      throw new StageOrderError(
+        'stage_out_of_order',
+        `stage "${stage.id}" is not the job's frontier ("${frontier.id}" is unfinished); stages run in declared order and the next one is derived, never chosen`
+      )
     }
-    current = claimed
-  } else if (current.status !== 'in_progress') {
-    throw new StageOrderError('not_in_progress', `task ${current.id} is ${current.status}; only a queued, blocked or in_progress stage can advance`)
-  }
 
-  const completed = await completeTask(current.id, accountableOwner, {
-    stage: stage.id,
-    owner: stage.owner,
-    output: output ?? null,
+    const accountableOwner = ownerAgentId ?? stage.owner
+    let current = row
+    if (current.status === 'queued' || current.status === 'blocked') {
+      const claimed = await q(
+        `UPDATE agent_tasks
+            SET status = 'in_progress', owner_agent_id = $2,
+                started_at = COALESCE(started_at, now()), updated_at = now()
+          WHERE id = $1 AND status IN ('queued','blocked')
+          RETURNING *`,
+        [current.id, accountableOwner]
+      )
+      if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
+      current = claimed.rows[0] as AgentTaskRow
+    } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
+      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under owner "${accountableOwner}"`)
+    }
+
+    const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
+    const artifactId = typeof outputRecord.artifact?.id === 'string' ? outputRecord.artifact.id : null
+    const artifactRefs = artifactId ? JSON.stringify([artifactId]) : null
+    const completedResult = {
+      stage: stage.id,
+      owner: stage.owner,
+      output: output ?? null,
+    }
+    const done = await q(
+      `UPDATE agent_tasks
+          SET status = 'completed', result = $2::jsonb,
+              artifacts = COALESCE($3::jsonb, artifacts),
+              completed_at = now(), updated_at = now()
+        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+        RETURNING *`,
+      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
+    )
+    if (!done.rows[0]) throw new StageOrderError('not_in_progress', `task ${current.id} could not be completed by its claimed owner`)
+    const completed = done.rows[0] as AgentTaskRow
+
+    const following = nextStage(stage.id)
+    if (!following) return { completed, stage, next: null }
+
+    const nextTaskId = newTaskId()
+    const inserted = await q(
+      `INSERT INTO agent_tasks
+         (id, correlation_id, pipeline_id, stage_id, title, instruction,
+          status, priority, parent_task_id, attempt, artifacts)
+       VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,'[]'::jsonb)
+       RETURNING *`,
+      [
+        nextTaskId,
+        row.correlation_id,
+        JOB_RESOLUTION_PIPELINE_ID,
+        following.id,
+        `${following.title} (${following.id})`,
+        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }),
+        row.priority,
+        row.id,
+      ]
+    )
+    return { completed, stage, next: { task: inserted.rows[0] as AgentTaskRow, stage: following } }
   })
-
-  const following = nextStage(stage.id)
-  if (!following) return { completed, stage, next: null }
-
-  const nextTask = await createTask({
-    correlationId: row.correlation_id,
-    pipelineId: JOB_RESOLUTION_PIPELINE_ID,
-    stageId: following.id,
-    title: `${following.title} (${following.id})`,
-    instruction: instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }),
-    priority: row.priority,
-    parentTaskId: row.id,
-  })
-
-  return { completed, stage, next: { task: nextTask, stage: following } }
 }
-
 
 /**
  * Dispatch a persisted job through the real agent runner. Each stage is claimed by the exact
