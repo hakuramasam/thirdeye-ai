@@ -3,6 +3,7 @@ import { logger } from 'hono/logger'
 import type { AppEnv } from './lib/types.js'
 import { migrate, dbMode, probe } from './db/index.js'
 import { configProblems } from './lib/env.js'
+import { withDatabaseUrl } from './lib/runtime-context.js'
 import { configGuard, healthzBody, livezBody } from './lib/config-guard.js'
 import { seedDemoData } from './db/seed-demo.js'
 
@@ -30,6 +31,23 @@ import { registerAntseedRoutes } from './routes/antseed.js'
 const app = new Hono<AppEnv>()
 
 app.use(logger())
+
+// Cloudflare bindings are request-scoped. Resolve Hyperdrive inside AsyncLocalStorage rather than
+// mutating process.env, which is shared by concurrent requests in a Worker isolate.
+app.use('*', async (c, next) => {
+  const bindings = c.env as any
+  if (bindings?.THIRDEYE_RUNTIME !== 'cloudflare-worker') return next()
+  const connectionString = String(
+    bindings.STAGING_DB?.connectionString ||
+    bindings.PRODUCTION_DB?.connectionString ||
+    bindings.DATABASE_URL ||
+    ''
+  ).trim()
+  if (!connectionString) {
+    return c.json({ error: { message: 'Cloudflare database binding is missing; refusing ephemeral storage', type: 'configuration', code: 503 } }, 503)
+  }
+  return withDatabaseUrl(connectionString, next)
+})
 
 // First, before anything touches the database: refuse the whole API on a deployment whose signing
 // secrets or database configuration failed validation, naming the variable instead of dying as a
