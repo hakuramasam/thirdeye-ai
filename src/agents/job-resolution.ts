@@ -405,6 +405,11 @@ export async function dispatchJob(
   user: UserRow,
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
+  let existingRows = await readJob(input.correlationId)
+  const currentFrontier = await frontierStage(input.correlationId)
+  if (existingRows.length > 0 && !currentFrontier) {
+    return { correlationId: input.correlationId, stages: jobStageIds(), rows: existingRows, completed: true }
+  }
   const priorSpend = await one(
     `SELECT COALESCE(SUM(ar.spend_usd_micros), 0)::bigint AS spent
        FROM agent_tasks t
@@ -419,7 +424,6 @@ export async function dispatchJob(
   if (spendTracker.spentUsdMicros >= spendTracker.limitUsdMicros) {
     throw new StageOrderError('walk_runaway', 'job-wide staging spend cap ($0.067) has been reached')
   }
-  let existingRows = await readJob(input.correlationId)
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
     const opened = await openJob(input)
