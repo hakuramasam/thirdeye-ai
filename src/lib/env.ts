@@ -1,5 +1,6 @@
 import { randomBytes, createCipheriv, createDecipheriv, createHash } from 'node:crypto'
 import { validateDatabase, validateSecrets, type SecretProblem } from './security.js'
+import { runtimeBinding, runtimeBindings } from './runtime-context.js'
 
 /** Central typed config. Everything optional for dev/demo; set in production. */
 const num = (v: string | undefined, d: number) => (v == null || v === '' ? d : Number(v))
@@ -22,7 +23,7 @@ export const msSettingBetween = (v: string | undefined, d: number, lo: number, h
   return n
 }
 
-export const env = {
+const baseEnv = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: num(process.env.PORT, 8787),
   isServerless: process.env.THIRDEYE_RUNTIME === 'cloudflare-worker',
@@ -111,6 +112,33 @@ export const env = {
   githubRepo: process.env.GITHUB_REPO || 'hakuramasam/thirdeye-ai',
   githubRef: process.env.GITHUB_REPO_REF || 'main',
 }
+
+const runtimeSecretKeys: Record<string, string> = {
+  sessionSecret: 'SESSION_SECRET',
+  masterKey: 'MASTER_KEY',
+  cronSecret: 'CRON_SECRET',
+  agentWalletKey: 'AGENT_WALLET_PRIVATE_KEY',
+  githubToken: 'GITHUB_TOKEN',
+  telegramBotToken: 'TELEGRAM_BOT_TOKEN',
+}
+
+/** Runtime-aware view of config: Cloudflare bindings stay request-scoped and never mutate globals. */
+export const env = new Proxy(baseEnv, {
+  get(target, property, receiver) {
+    if (typeof property !== 'string') return Reflect.get(target, property, receiver)
+    if (property === 'providerKeys') {
+      const dynamic: Record<string, string> = {}
+      for (const [key, value] of Object.entries(runtimeBindings())) {
+        const match = /^PROV_([A-Z0-9]+)_API_KEY$/.exec(key)
+        if (match && typeof value === 'string' && value) dynamic[match[1].toLowerCase()] = value
+      }
+      return { ...target.providerKeys, ...dynamic }
+    }
+    const bindingName = runtimeSecretKeys[property]
+    const value = bindingName ? runtimeBinding(bindingName) : undefined
+    return value === undefined ? Reflect.get(target, property, receiver) : value
+  },
+})
 
 /**
  * Every wallet that is ours, in one place. Verification must accept a deposit to any of them,
