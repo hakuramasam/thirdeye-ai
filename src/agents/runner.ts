@@ -312,7 +312,7 @@ export async function runAgent(
 export function classifyCallOutcome(denied: string | null, result: unknown): { refused: boolean; ok: boolean } {
   const text = String(result ?? '').trim()
   const refused = Boolean(denied) || /^repo_write refused\b/i.test(text)
-  const ok = !refused && !/^(?:Tool error|Unknown tool|Tool unavailable|repo_write failed)\b/i.test(text)
+  const ok = !refused && !/^(?:Tool error|Unknown tool|Tool unavailable|repo_write failed|repo_read failed|Artifact read failed)\b/i.test(text)
   return { refused, ok }
 }
 
@@ -563,7 +563,22 @@ async function runAgentInner(
           let denied: string | null = null
           try {
             const args = JSON.parse(tc.function.arguments || '{}')
-            if (tc.function.name === 'repo_write' && canWrite) {
+            if (tc.function.name === 'read_artifact') {
+              const read = await readArtifactWindow(user.id, String(args.id ?? ''), {
+                offset: Number(args.offset ?? 0),
+                limit: Number(args.limit ?? MAX_ARTIFACT_READ_CHARS),
+              })
+              if (!read.ok) {
+                denied = `artifact read ${read.code}`
+                result = `Artifact read failed: ${read.message}`
+              } else {
+                result = [
+                  `Artifact ${read.artifact.id} (kind: ${read.artifact.kind}, title: ${read.artifact.title}, version: ${read.artifact.version})`,
+                  read.content,
+                  read.truncated ? `[truncated; continue with offset ${read.next_offset}]` : '[end of artifact]',
+                ].join('\n\n')
+              }
+            } else if (tc.function.name === 'repo_write' && canWrite) {
               result = await runRepoWrite(args)
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)

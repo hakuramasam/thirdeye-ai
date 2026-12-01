@@ -31,6 +31,11 @@ export const ARTIFACT_KINDS = [
   'changelog_entry',
   'report',
   'note',
+  'release_plan',
+  'closure',
+  'incident_timeline',
+  'containment',
+  'postmortem',
 ] as const
 
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
