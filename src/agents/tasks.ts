@@ -57,6 +57,8 @@ export type AgentTaskRow = {
   updated_at: string | Date | null
   started_at: string | Date | null
   completed_at: string | Date | null
+  heartbeat_at?: string | Date | null
+  lease_expires_at?: string | Date | null
 }
 
 export type CreateTaskInput = {
@@ -162,7 +164,9 @@ export async function claimTask(id: string, ownerAgentId: string): Promise<Agent
         SET status = 'in_progress',
             owner_agent_id = $2,
             started_at = COALESCE(started_at, now()),
-            updated_at = now()
+            updated_at = now(),
+            heartbeat_at = now(),
+            lease_expires_at = now() + interval '5 minutes'
       WHERE id = $1 AND status IN ('queued','blocked')
       RETURNING *`,
     [taskId, owner]
@@ -185,8 +189,10 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
             result = $2::jsonb,
             artifacts = COALESCE($3::jsonb, artifacts),
             completed_at = now(),
-            updated_at = now()
-      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+            updated_at = now(),
+            heartbeat_at = NULL,
+            lease_expires_at = NULL
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND lease_expires_at > now()
       RETURNING *`,
     [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner]
   )) as AgentTaskRow | null
@@ -212,8 +218,10 @@ export async function failTask(id: string, ownerAgentId: string, error: string):
         SET status = 'failed',
             error = $2,
             attempt = attempt + 1,
-            updated_at = now()
-      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3
+            updated_at = now(),
+            heartbeat_at = NULL,
+            lease_expires_at = NULL
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3 AND lease_expires_at > now()
       RETURNING *`,
     [taskId, reason, owner]
   )) as AgentTaskRow | null
@@ -243,13 +251,56 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
         SET status = 'in_progress',
             owner_agent_id = $1,
             started_at = COALESCE(task.started_at, now()),
-            updated_at = now()
+            updated_at = now(),
+            heartbeat_at = now(),
+            lease_expires_at = now() + interval '5 minutes'
        FROM candidate
       WHERE task.id = candidate.id
         AND task.status IN ('queued','blocked')
       RETURNING task.*`,
     [owner, pipelineId ?? null]
   )) as AgentTaskRow | null
+}
+
+/**
+ * Extend a live task lease. Only the current owner can heartbeat; a stale worker cannot revive an
+ * expired lease after recovery has made the task claimable again.
+ */
+export async function heartbeatTask(id: string, ownerAgentId: string, leaseMs = 300_000): Promise<AgentTaskRow> {
+  const taskId = required(id, 'an id')
+  const owner = required(ownerAgentId, 'the claimed owner agent id')
+  const duration = Math.min(Math.max(Math.floor(leaseMs), 10_000), 600_000)
+  const row = await one(
+    `UPDATE agent_tasks
+        SET heartbeat_at = now(), lease_expires_at = now() + ($3::int * interval '1 millisecond'), updated_at = now()
+      WHERE id = $1 AND owner_agent_id = $2 AND status = 'in_progress' AND lease_expires_at > now()
+      RETURNING *`,
+    [taskId, owner, duration]
+  ) as AgentTaskRow | null
+  if (!row) throw await refusal(taskId, 'not_in_progress', 'heartbeat')
+  return row
+}
+
+/**
+ * Recover only expired leases. Under the attempt ceiling a task becomes blocked and unowned;
+ * exhausted tasks become failed and retain their last owner for accountability.
+ */
+export async function recoverExpiredTasks(maxAttempts = 3): Promise<AgentTaskRow[]> {
+  const ceiling = Math.min(Math.max(Math.floor(maxAttempts), 1), 10)
+  const result = await query(
+    `UPDATE agent_tasks
+        SET status = CASE WHEN attempt >= $1 THEN 'failed' ELSE 'blocked' END,
+            owner_agent_id = CASE WHEN attempt >= $1 THEN owner_agent_id ELSE NULL END,
+            attempt = attempt + 1,
+            error = 'lease_expired: worker stopped heartbeating before completion',
+            heartbeat_at = NULL,
+            lease_expires_at = NULL,
+            updated_at = now()
+      WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+      RETURNING *`,
+    [ceiling]
+  )
+  return result.rows as AgentTaskRow[]
 }
 
 /** Every task in one pipeline, oldest first, so a pipeline reads as the sequence it was. */
