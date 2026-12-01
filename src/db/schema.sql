@@ -125,9 +125,14 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   output            text,
   tool_calls        integer NOT NULL DEFAULT 0,
   spend_usd_micros  bigint NOT NULL DEFAULT 0,
+  task_id           text,
+  correlation_id    text,
   error             text,
   created_at        timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS task_id text;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS correlation_id text;
+CREATE INDEX IF NOT EXISTS idx_agent_runs_correlation_task ON agent_runs(correlation_id, task_id);
 
 CREATE TABLE IF NOT EXISTS auth_nonces (
   nonce      text PRIMARY KEY,
