@@ -89,6 +89,8 @@ export type RunnerDeps = {
   allowWrite?: boolean
   /** Hard-deny x402 paid HTTP tools for guarded workflow dispatches. */
   disableX402?: boolean
+  /** Shared, durable-job spend envelope across every stage and delegated child. */
+  spendTracker?: { spentUsdMicros: number; limitUsdMicros: number }
   /** Comma-separated teammate names, shown to the model when a delegation target is wrong. */
   roster?: string
   /**
@@ -338,7 +340,8 @@ async function runAgentInner(
     stageId: deps.stageId ?? null,
   }
   const startedAt = Date.now()
-  const budget = Number(agent.budget_usd_micros)
+  const sharedRemaining = deps.spendTracker ? Math.max(0, deps.spendTracker.limitUsdMicros - deps.spendTracker.spentUsdMicros) : Number.POSITIVE_INFINITY
+  const budget = Math.min(Number(agent.budget_usd_micros), sharedRemaining)
   const maxSteps = Math.min(Math.max(agent.max_steps || 8, 1), 20)
 
   const inserted = await query(
@@ -549,8 +552,9 @@ async function runAgentInner(
           return await finish('error', null, toolCalls, spend, 'Insufficient credits. Top up with USDC (Base) or USDG (Robinhood Chain) on the Deposit page.')
         }
         spend += cost
+        if (deps.spendTracker) deps.spendTracker.spentUsdMicros += cost
         progress.spendUsdMicros = spend
-        if (spend > budget) {
+        if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
           return await finish('error', null, toolCalls, spend, 'Budget exceeded')
         }
       }
@@ -608,8 +612,9 @@ async function runAgentInner(
               }
               if (!r.blocked && r.spentUsdMicros > 0) {
                 spend += r.spentUsdMicros
+                if (deps.spendTracker) deps.spendTracker.spentUsdMicros += r.spentUsdMicros
                 progress.spendUsdMicros = spend
-                if (spend > budget) {
+                if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
                   return await finish('error', null, toolCalls, spend, 'Budget exceeded (x402 payments counted)')
                 }
               }
@@ -732,6 +737,7 @@ async function runAgentInner(
                         delegationDepth: depth + 1,
                         allowWrite: granted,
                         disableX402: deps.disableX402,
+                        spendTracker: deps.spendTracker,
                         // The child inherits the chain: same correlation, this run as its parent, and
                         // the task id, so one id traces the whole delegated action.
                         correlationId,
