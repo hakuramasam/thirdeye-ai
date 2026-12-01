@@ -476,6 +476,53 @@ export async function dispatchJob(
 }
 
 /**
+ * Cloudflare staging scheduler entry: discover durable queued jobs and hand them to the same
+ * dispatcher used by the authenticated job workflow. It is deliberately not enabled in production.
+ * Each correlation is selected once per tick; task claims remain the final concurrency guard.
+ */
+export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
+  const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
+  const pending = await query(
+    `SELECT correlation_id, title, stage_id
+       FROM agent_tasks
+      WHERE pipeline_id = $1 AND status IN ('queued','blocked') AND stage_id <> 'release'
+      ORDER BY created_at, id LIMIT $2`,
+    [JOB_RESOLUTION_PIPELINE_ID, boundedLimit]
+  )
+  const seen = new Set<string>()
+  const outcomes: Array<{ correlationId: string; status: string; error?: string }> = []
+  for (const task of pending.rows as Array<{ correlation_id: string; title: string; stage_id: string }>) {
+    const correlationId = String(task.correlation_id)
+    if (seen.has(correlationId)) continue
+    seen.add(correlationId)
+    try {
+      const frontier = await frontierStage(correlationId)
+      if (!frontier || frontier.stage.id === 'release' || frontier.row?.status === 'in_progress' || frontier.row?.status === 'failed') {
+        outcomes.push({ correlationId, status: 'skipped' })
+        continue
+      }
+      const owner = frontier.stage.owner
+      const agent = await one(
+        `SELECT * FROM agents WHERE id = $1 AND status = 'active' LIMIT 1`,
+        [owner]
+      ) as AgentRow | null
+      if (!agent) throw new StageOrderError('owner_unavailable', `workflow owner "${owner}" is not active`)
+      const user = await one(`SELECT * FROM users WHERE id = $1`, [agent.user_id]) as UserRow | null
+      if (!user) throw new StageOrderError('owner_unavailable', `workflow owner "${owner}" has no account owner`)
+      const result = await dispatchJob(
+        { correlationId, title: String(task.title ?? correlationId) },
+        user,
+        { allowWrite: false, disableX402: true }
+      )
+      outcomes.push({ correlationId, status: result.completed ? 'completed' : 'stopped_at_gate' })
+    } catch (error: any) {
+      outcomes.push({ correlationId, status: 'error', error: String(error?.message ?? error).slice(0, 240) })
+    }
+  }
+  return outcomes
+}
+
+/**
  * Drive a job from intake to `accept_close`, one stage at a time, handing each stage to `run`.
  *
  * The loop has no stage cursor of its own: it always advances the row it was just given, so the
