@@ -253,6 +253,15 @@ describe('PH2-003 addressable artifacts', () => {
     const result = await runAgent(agent, 'Inspect available tools.', user, { llm })
     assert.equal(result.status, 'success')
     assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
+
+    exposedTools = []
+    const explicitButUnowned = await runAgent(agent, 'An explicit grant without a task must fail closed.', user, {
+      llm,
+      allowWrite: true,
+      taskId: 'tsk_missing_task_row',
+    })
+    assert.equal(explicitButUnowned.status, 'success')
+    assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
   })
 
   it('requires an explicitly granted run and an owned in-progress task before exposing repo_write', async () => {
