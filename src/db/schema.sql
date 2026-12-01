@@ -662,3 +662,6 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_pipeline_status ON agent_tasks(pipeline_id, status);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_correlation ON agent_tasks(correlation_id);
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
