@@ -12,6 +12,13 @@ export type ApiKeyRow = {
 }
 
 export type AppEnv = {
+  Bindings: {
+    THIRDEYE_RUNTIME?: string
+    APP_ENV?: string
+    STAGING_DB?: { connectionString: string }
+    PRODUCTION_DB?: { connectionString: string }
+    DATABASE_URL?: string
+  }
   Variables: {
     user?: UserRow
     apiKey?: ApiKeyRow
