@@ -141,7 +141,9 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
     && existing.instruction === instruction
     && existing.priority === priority
     && existing.parent_task_id === parentTaskId
-    && JSON.stringify(existingArtifacts) === JSON.stringify(artifacts)
+    // artifacts/result are mutable execution output, not part of the original create request.
+    // A replay after completion must remain idempotent even though the task now has artifacts.
+    && JSON.stringify(Array.isArray(existingArtifacts) ? existingArtifacts.slice(0, artifacts.length) : existingArtifacts) === JSON.stringify(artifacts)
   if (!same) throw new TaskConflictError('idempotency_conflict', `task id ${id} already exists with a different payload`)
   return existing
 }
@@ -177,8 +179,9 @@ export async function claimTask(id: string, ownerAgentId: string): Promise<Agent
  * completed, or failed cannot be marked complete by a late caller. A refusal distinguishes a
  * missing row from a row in the wrong state, because those are different bugs.
  */
-export async function completeTask(id: string, result: unknown, artifacts?: unknown[]): Promise<AgentTaskRow> {
+export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[]): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
+  const owner = required(ownerAgentId, 'the claimed owner agent id')
   const row = (await one(
     `UPDATE agent_tasks
         SET status = 'completed',
@@ -186,9 +189,9 @@ export async function completeTask(id: string, result: unknown, artifacts?: unkn
             artifacts = COALESCE($3::jsonb, artifacts),
             completed_at = now(),
             updated_at = now()
-      WHERE id = $1 AND status = 'in_progress'
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
       RETURNING *`,
-    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts)]
+    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'complete')
@@ -203,8 +206,9 @@ export async function completeTask(id: string, result: unknown, artifacts?: unkn
  * move it back to 'blocked' or 'queued' explicitly, which keeps "who asked for the retry" in the
  * audit trail rather than hidden inside a retry loop.
  */
-export async function failTask(id: string, error: string): Promise<AgentTaskRow> {
+export async function failTask(id: string, ownerAgentId: string, error: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
+  const owner = required(ownerAgentId, 'the claimed owner agent id')
   const reason = String(error ?? '').trim() || 'no reason recorded'
   const row = (await one(
     `UPDATE agent_tasks
@@ -212,9 +216,9 @@ export async function failTask(id: string, error: string): Promise<AgentTaskRow>
             error = $2,
             attempt = attempt + 1,
             updated_at = now()
-      WHERE id = $1 AND status = 'in_progress'
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3
       RETURNING *`,
-    [taskId, reason]
+    [taskId, reason, owner]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'fail')
