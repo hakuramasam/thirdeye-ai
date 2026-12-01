@@ -43,7 +43,8 @@ OpenAI-compatible inference API.
   // name match against byok_keys.provider), else platform key from
   // env.providerKeys (openai/anthropic by provider name; for
   // openai-compatible catalog rows the provider name is derived from the
-  // base_url host: api.groq.com -> "groq", api.deepseek.com -> "deepseek").
+  // base_url host: api.groq.com -> "groq", api.deepseek.com -> "deepseek";
+  // huggingface catalog rows use the stable "huggingface" key namespace).
   // Throws UpstreamError with .status and .json() when no key is available.
   export type ProviderCall = {
     model: ModelRow
