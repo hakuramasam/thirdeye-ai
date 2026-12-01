@@ -19,6 +19,7 @@ const {
   openJob,
   advanceJob,
   walkJob,
+  dispatchJob,
   readJob,
   frontierStage,
 } = await import('../src/agents/job-resolution.js')
@@ -54,6 +55,56 @@ describe('PH2-005 job resolution queue', () => {
       `${correlationPrefix}%`,
     ])) as { n: number }
     assert.equal(left.n, 0, 'the test should clean up after itself')
+  })
+
+
+  it('dispatches persisted stages through the real runner and stops at the production-release owner gate', async () => {
+    const correlationId = nextCorrelation()
+    const userId = randomUUID()
+    const wallet = `0x${'9'.repeat(40)}`
+    const user = { id: userId, wallet, role: 'user', created_at: new Date().toISOString() } as any
+    await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user')`, [userId, wallet])
+
+    const owners = [...new Set(jobStages().map((stage) => stage.owner))]
+    for (const owner of owners) {
+      await query(
+        `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
+         VALUES ($1,$2,$3,'execute only the assigned stage','stub-model',false,'none',100000,2,'active')`,
+        [owner, userId, owner]
+      )
+    }
+
+    const llm = {
+      call: async () => ({ content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }),
+    }
+    const result = await dispatchJob(
+      { correlationId, title: 'integration lifecycle smoke test' },
+      user,
+      { llm, allowWrite: false }
+    )
+
+    assert.equal(result.completed, false, 'production release must remain owner-gated')
+    assert.deepEqual(result.stages, jobStageIds().slice(0, 7), 'runner should execute intake through release readiness')
+    const persisted = await readJob(correlationId)
+    assert.equal(persisted.length, 8, 'the next release task should be durably queued')
+    for (const row of persisted.slice(0, 7)) {
+      assert.equal(row.status, 'completed', `${row.stage_id} must complete through the runner`)
+      assert.ok(row.owner_agent_id, `${row.stage_id} must retain its claimed agent id`)
+      const artifacts = await query(
+        `SELECT id, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
+        [userId, row.id]
+      )
+      assert.equal(artifacts.rowCount, 1, `${row.stage_id} must persist one addressable runner artifact`)
+      assert.equal(artifacts.rows[0].stage_id, row.stage_id)
+      assert.equal(artifacts.rows[0].pipeline_id, JOB_RESOLUTION_PIPELINE_ID)
+    }
+    assert.equal(persisted[7].stage_id, 'release')
+    assert.equal(persisted[7].status, 'queued', 'no production release runs without explicit owner approval')
+
+    await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM users WHERE id = $1`, [userId])
   })
 
   it('loads the workflow file from team/workflows and agrees with the file on disk', () => {
