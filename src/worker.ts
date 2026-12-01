@@ -8,6 +8,9 @@ type WorkerBindings = {
   STAGING_DB?: { connectionString: string }
   PRODUCTION_DB?: { connectionString: string }
   DATABASE_URL?: string
+  SESSION_SECRET?: string
+  MASTER_KEY?: string
+  NODE_ENV?: string
 }
 
 type ScheduledController = { scheduledTime: number; cron: string }
