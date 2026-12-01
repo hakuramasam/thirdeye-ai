@@ -270,6 +270,7 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
     stageId: first.id,
     title: `${first.title} (${first.id})`,
     instruction: instructionFor(first, input),
+    userContext: input.instruction ?? null,
     priority: input.priority ?? null,
     id: jobTaskId(input.correlationId, first.id),
   })
@@ -373,9 +374,9 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
     const nextTaskId = jobTaskId(row.correlation_id, following.id)
     const inserted = await q(
       `INSERT INTO agent_tasks
-         (id, correlation_id, pipeline_id, stage_id, title, instruction,
+         (id, correlation_id, pipeline_id, stage_id, title, instruction, user_context,
           status, priority, parent_task_id, attempt, artifacts)
-       VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,'[]'::jsonb)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,1,'[]'::jsonb)
        RETURNING *`,
       [
         nextTaskId,
@@ -383,7 +384,8 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
         JOB_RESOLUTION_PIPELINE_ID,
         following.id,
         `${following.title} (${following.id})`,
-        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }),
+        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}`, instruction: current.user_context ?? undefined }),
+        current.user_context ?? null,
         row.priority,
         row.id,
       ]
@@ -448,6 +450,7 @@ export async function dispatchJob(
         stageId: frontier.stage.id,
         title: `${frontier.stage.title} (${frontier.stage.id})`,
         instruction: instructionFor(frontier.stage, { correlationId: input.correlationId, title: input.title, instruction: input.instruction }),
+        userContext: input.instruction ?? null,
         priority: input.priority ?? prior?.priority ?? null,
         parentTaskId: prior?.id ?? null,
       })
@@ -528,7 +531,7 @@ export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlation
   )
   const seen = new Set<string>()
   const outcomes: Array<{ correlationId: string; status: string; error?: string }> = []
-  for (const task of pending.rows as Array<{ correlation_id: string; title: string; stage_id: string }>) {
+  for (const task of pending.rows as Array<{ correlation_id: string; title: string; stage_id: string; user_context: string | null }>) {
     const correlationId = String(task.correlation_id)
     if (seen.has(correlationId)) continue
     seen.add(correlationId)
@@ -547,7 +550,7 @@ export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlation
       const user = await one(`SELECT * FROM users WHERE id = $1`, [agent.user_id]) as UserRow | null
       if (!user) throw new StageOrderError('owner_unavailable', `workflow owner "${owner}" has no account owner`)
       const result = await dispatchJob(
-        { correlationId, title: String(task.title ?? correlationId) },
+        { correlationId, title: String(task.title ?? correlationId), instruction: task.user_context ?? undefined },
         user,
         { allowWrite: false, disableX402: true }
       )
