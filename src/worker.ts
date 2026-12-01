@@ -14,8 +14,8 @@ type ScheduledController = { scheduledTime: number; cron: string }
 type ExecutionContextLike = { waitUntil(promise: Promise<unknown>): void }
 
 export default {
-  fetch(request: Request, env: WorkerBindings, ctx: ExecutionContextLike): Promise<Response> {
-    return app.fetch(request, env as any, ctx as any)
+  async fetch(request: Request, env: WorkerBindings, ctx: ExecutionContextLike): Promise<Response> {
+    return await app.fetch(request, env as any, ctx as any)
   },
 
   async scheduled(_controller: ScheduledController, env: WorkerBindings, ctx: ExecutionContextLike): Promise<void> {
