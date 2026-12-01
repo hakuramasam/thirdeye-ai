@@ -233,6 +233,13 @@ describe('Agents Module C Tests', () => {
     assert.equal(cronRes.status, 200)
     const cronBody = await cronRes.json()
     assert.ok(Array.isArray(cronBody.triggered))
+
+    const productionJobResolution = await app.request('/api/cron/agents', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-cron-secret', 'content-type': 'application/json' },
+      body: JSON.stringify({ agent_id: agent.id, input: 'staging-only job', pipeline_id: 'job-resolution' }),
+    })
+    assert.equal(productionJobResolution.status, 403, 'job-resolution must not dispatch outside Cloudflare staging')
     envMod.cronSecret = ''
     process.env.CRON_SECRET = ''
   })
