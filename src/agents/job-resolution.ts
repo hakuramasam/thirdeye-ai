@@ -127,6 +127,9 @@ function jobTaskId(correlationId: string, stageId: string): string {
   return `tsk_${digest.slice(0, 24)}`
 }
 
+/** Combined staging budget for one complete job-resolution chain: $0.067. */
+export const JOB_RESOLUTION_SPEND_CAP_USD_MICROS = 67_000
+
 export type StageOrderErrorCode =
   | 'task_not_found'
   | 'not_job_resolution'
@@ -332,6 +335,20 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
 
     const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
     const artifactId = typeof outputRecord.artifact?.id === 'string' ? outputRecord.artifact.id : null
+    if (typeof outputRecord.runId === 'string' && !artifactId) {
+      throw new StageOrderError('owner_unavailable', `runner task ${row.id} has no persisted artifact; refusing stage completion`)
+    }
+    if (artifactId) {
+      const persistedArtifact = await q(
+        `SELECT id FROM agent_artifacts
+          WHERE id = $1 AND user_id = (SELECT user_id FROM agents WHERE id = $2)
+            AND task_id = $3 AND pipeline_id = $4 AND stage_id = $5`,
+        [artifactId, accountableOwner, row.id, JOB_RESOLUTION_PIPELINE_ID, stage.id]
+      )
+      if (!persistedArtifact.rows[0]) {
+        throw new StageOrderError('owner_unavailable', `artifact ${artifactId} is not durably bound to task ${row.id}`)
+      }
+    }
     const artifactRefs = artifactId ? JSON.stringify([artifactId]) : null
     const completedResult = {
       stage: stage.id,
@@ -388,6 +405,20 @@ export async function dispatchJob(
   user: UserRow,
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
+  const priorSpend = await one(
+    `SELECT COALESCE(SUM(ar.spend_usd_micros), 0)::bigint AS spent
+       FROM agent_tasks t
+       JOIN agent_runs ar ON ar.id = t.result->'output'->>'runId'
+      WHERE t.correlation_id = $1 AND t.pipeline_id = $2`,
+    [input.correlationId, JOB_RESOLUTION_PIPELINE_ID]
+  ) as { spent: number | string } | null
+  const spendTracker = {
+    spentUsdMicros: Number(priorSpend?.spent ?? 0),
+    limitUsdMicros: JOB_RESOLUTION_SPEND_CAP_USD_MICROS,
+  }
+  if (spendTracker.spentUsdMicros >= spendTracker.limitUsdMicros) {
+    throw new StageOrderError('walk_runaway', 'job-wide staging spend cap ($0.067) has been reached')
+  }
   let existingRows = await readJob(input.correlationId)
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
@@ -449,6 +480,8 @@ export async function dispatchJob(
     const result = await runAgent(agent, claimed.instruction, user, {
       ...deps,
       allowWrite: false,
+      disableX402: true,
+      spendTracker,
       correlationId: input.correlationId,
       taskId: claimed.id,
       pipelineId: JOB_RESOLUTION_PIPELINE_ID,
@@ -463,7 +496,7 @@ export async function dispatchJob(
 
     const advanced = await advanceJob(
       claimed.id,
-      { runId: result.runId, artifact: result.artifact ?? null, output: result.output },
+      { runId: result.runId, artifact: result.artifact ?? null, output: result.output, spendUsdMicros: result.spend_usd_micros },
       agent.id
     )
     rows[rows.length - 1] = advanced.completed
@@ -482,7 +515,7 @@ export async function dispatchJob(
  */
 export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
-  await recoverExpiredTasks(3)
+  await recoverExpiredTasks(3, JOB_RESOLUTION_PIPELINE_ID)
   const pending = await query(
     `SELECT correlation_id, title, stage_id
        FROM agent_tasks
