@@ -133,7 +133,6 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
   // A duplicate id with a different payload is a conflict, never an overwrite.
   const existing = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [id])) as AgentTaskRow | null
   if (!existing) throw new TaskConflictError('not_found', `task ${id} was not created`)
-  const existingArtifacts = typeof existing.artifacts === 'string' ? JSON.parse(existing.artifacts) : existing.artifacts
   const same = existing.correlation_id === correlationId
     && existing.pipeline_id === pipelineId
     && existing.stage_id === stageId
@@ -141,9 +140,7 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
     && existing.instruction === instruction
     && existing.priority === priority
     && existing.parent_task_id === parentTaskId
-    // artifacts/result are mutable execution output, not part of the original create request.
-    // A replay after completion must remain idempotent even though the task now has artifacts.
-    && JSON.stringify(Array.isArray(existingArtifacts) ? existingArtifacts.slice(0, artifacts.length) : existingArtifacts) === JSON.stringify(artifacts)
+    // artifacts and result are mutable execution state; they must not invalidate a replay.
   if (!same) throw new TaskConflictError('idempotency_conflict', `task id ${id} already exists with a different payload`)
   return existing
 }
