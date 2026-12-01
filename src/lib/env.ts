@@ -245,12 +245,12 @@ export const secretProblems: SecretProblem[] = validateSecrets({
  */
 export const configProblems: SecretProblem[] = [
   ...secretProblems,
-  ...validateDatabase({
+  ...(process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' ? [] : validateDatabase({
     databaseUrl: env.databaseUrl,
     databaseUrlVar: env.databaseUrlVar,
     isServerless: env.isServerless,
     nodeEnv: env.nodeEnv,
-  }),
+  })),
 ]
 
 /** True when this process may serve requests: its secrets and its database configuration hold. */
