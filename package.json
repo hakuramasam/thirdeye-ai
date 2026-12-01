@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:file": "tsx --test",
-    "agent:platforms:check": "node scripts/validate-agent-platforms.mjs"
+    "agent:platforms:check": "node scripts/validate-agent-platforms.mjs",
+    "workers:staging:dry-run": "npx --yes wrangler@4 deploy --config wrangler.staging.jsonc --dry-run",
+    "workers:staging:deploy": "npx --yes wrangler@4 deploy --config wrangler.staging.jsonc"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",

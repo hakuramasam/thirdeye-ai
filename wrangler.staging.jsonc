@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "thirdeye-ai-staging",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "vars": {
+    "NODE_ENV": "production",
+    "THIRDEYE_WORKER_RUNTIME": "true",
+    "STAGING_API_ENABLED": "true",
+    "STAGING_SCHEMA_READY": "true"
+  },
+  "hyperdrive": [
+    {
+      "binding": "STAGING_DB",
+      "id": "422397ae2929427c87ad5f9a49d65f2d"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

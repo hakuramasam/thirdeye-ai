@@ -54,11 +54,6 @@ export async function query(sql: string, params: any[] = []): Promise<QueryResul
 /**
  * A bounded readiness check: one trivial query, reported as a class of failure rather than a
  * driver message.
- *
- * The timeout is the point of the function. A health endpoint that waits for a database that is
- * hanging is indistinguishable from a dead process, and the driver's own message can carry the
- * host and database name, which a public endpoint must never print. So this maps every outcome to
- * `ok`, a duration, and one of three classes: `timeout`, `unreachable`, `error`.
  */
 export type DbProbe = { ok: boolean; ms: number; error?: 'timeout' | 'unreachable' | 'error' }
 
@@ -123,9 +118,16 @@ let migrated = false
 
 export async function migrate(): Promise<void> {
   if (migrated) return
+  // Cloudflare Workers must never apply the legacy all-in-one schema at request startup.
+  // It contains seed updates and a catalog DELETE; reviewed, versioned migrations are applied
+  // separately before STAGING_SCHEMA_READY is enabled.
+  if (process.env.THIRDEYE_WORKER_RUNTIME === 'true') {
+    migrated = true
+    return
+  }
   const schema = (await import('node:fs')).readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
   if (env.databaseUrl) {
-    await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
+    await query(schema)
   } else {
     const db = await getPglite()
     await db.exec(schema)
