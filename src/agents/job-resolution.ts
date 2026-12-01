@@ -273,13 +273,22 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  */
 export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
   return tx(async (q) => {
+    const targetResult = await q(
+      `SELECT * FROM agent_tasks WHERE id = $1 FOR UPDATE`,
+      [taskId]
+    )
+    const target = (targetResult.rows[0] as AgentTaskRow | undefined) ?? null
+    if (!target) throw new StageOrderError('task_not_found', `no task ${taskId}`)
+    if (target.pipeline_id !== JOB_RESOLUTION_PIPELINE_ID) {
+      throw new StageOrderError('not_job_resolution', `task ${taskId} belongs to pipeline "${target.pipeline_id}", not "${JOB_RESOLUTION_PIPELINE_ID}"`)
+    }
+
     const locked = await q(
       `SELECT * FROM agent_tasks
-        WHERE correlation_id = (SELECT correlation_id FROM agent_tasks WHERE id = $1)
-          AND pipeline_id = $2
+        WHERE correlation_id = $1 AND pipeline_id = $2
         ORDER BY created_at, id
         FOR UPDATE`,
-      [taskId, JOB_RESOLUTION_PIPELINE_ID]
+      [target.correlation_id, JOB_RESOLUTION_PIPELINE_ID]
     )
     const rows = locked.rows as AgentTaskRow[]
     const row = rows.find((candidate) => candidate.id === taskId) ?? null
