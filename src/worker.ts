@@ -1,0 +1,38 @@
+import app from './app.js'
+import { dispatchQueuedJobs } from './agents/job-resolution.js'
+
+type WorkerBindings = {
+  APP_ENV?: string
+  THIRDEYE_RUNTIME?: string
+  STAGING_DB?: { connectionString: string }
+  PRODUCTION_DB?: { connectionString: string }
+  DATABASE_URL?: string
+}
+
+type ScheduledController = { scheduledTime: number; cron: string }
+type ExecutionContextLike = { waitUntil(promise: Promise<unknown>): void }
+
+export default {
+  fetch(request: Request, env: WorkerBindings, ctx: ExecutionContextLike): Promise<Response> {
+    return app.fetch(request, env as any, ctx as any)
+  },
+
+  async scheduled(_controller: ScheduledController, env: WorkerBindings, ctx: ExecutionContextLike): Promise<void> {
+    // The automated job-resolution runner is staging-only. Production has no scheduled
+    // dispatch authority, even if a trigger is accidentally configured in the dashboard.
+    if (env.APP_ENV !== 'staging' || env.THIRDEYE_RUNTIME !== 'cloudflare-worker' || !env.STAGING_DB?.connectionString) {
+      console.warn('[thirdeye] scheduled job-resolution dispatch skipped: staging binding/environment required')
+      return
+    }
+    const run = app.fetch(
+      new Request('https://internal.thirdeye-ai/api/livez'),
+      env as any,
+      ctx as any
+    ).then(async (response) => {
+      if (!response.ok) throw new Error('staging Worker readiness check failed')
+      const outcomes = await dispatchQueuedJobs(5)
+      console.log('[thirdeye] staging job-resolution tick', JSON.stringify(outcomes))
+    })
+    ctx.waitUntil(run)
+  },
+}
