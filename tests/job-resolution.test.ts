@@ -243,7 +243,9 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal(rows.length, jobStageIds().length)
     assert.deepEqual(rows.map((row) => row.stage_id), jobStageIds())
     assert.match(rows.find((row) => row.stage_id === 'test')!.instruction, /Review PR #132/)
+    assert.equal(rows.find((row) => row.stage_id === 'test')!.user_context, 'Review PR #132 at the exact requested revision and report evidence, not assumptions.')
     assert.match(rows.find((row) => row.stage_id === 'challenge')!.instruction, /Review PR #132/)
+    assert.equal(rows.find((row) => row.stage_id === 'challenge')!.user_context, 'Review PR #132 at the exact requested revision and report evidence, not assumptions.')
 
     for (const [index, row] of rows.entries()) {
       const stage = jobStages()[index]
