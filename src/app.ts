@@ -56,7 +56,17 @@ app.use('*', async (c, next) => {
     return c.json({ error: { message: 'Cloudflare database binding is missing; refusing ephemeral storage', type: 'configuration', code: 503 } }, 503)
   }
   return withDatabaseUrl(connectionString, async () => {
-    await assertSchemaReady()
+    try {
+      await assertSchemaReady()
+    } catch (error: any) {
+      return c.json({
+        error: {
+          message: String(error?.message ?? error).slice(0, 500),
+          type: 'configuration',
+          code: 503,
+        },
+      }, 503)
+    }
     return next()
   }, bindings)
 })
