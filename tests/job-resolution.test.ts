@@ -242,8 +242,8 @@ describe('PH2-005 job resolution queue', () => {
     const rows = await readJob(correlationId)
     assert.equal(rows.length, jobStageIds().length)
     assert.deepEqual(rows.map((row) => row.stage_id), jobStageIds())
-    assert.match(rows.find((row) => row.stage_id === 'qa')!.instruction, /Review PR #132/)
-    assert.match(rows.find((row) => row.stage_id === 'sentinel')!.instruction, /Review PR #132/)
+    assert.match(rows.find((row) => row.stage_id === 'test')!.instruction, /Review PR #132/)
+    assert.match(rows.find((row) => row.stage_id === 'challenge')!.instruction, /Review PR #132/)
 
     for (const [index, row] of rows.entries()) {
       const stage = jobStages()[index]
