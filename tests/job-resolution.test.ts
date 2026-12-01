@@ -84,7 +84,7 @@ describe('PH2-005 job resolution queue', () => {
     )
 
     assert.equal(result.completed, false, 'production release must remain owner-gated')
-    assert.deepEqual(result.stages, jobStageIds().slice(0, 7), 'runner should execute intake through release readiness')
+    assert.deepEqual(result.stages, jobStageIds().slice(0, 8), 'runner should execute through release readiness and expose the queued release gate')
     const persisted = await readJob(correlationId)
     assert.equal(persisted.length, 8, 'the next release task should be durably queued')
     for (const row of persisted.slice(0, 7)) {
@@ -101,6 +101,13 @@ describe('PH2-005 job resolution queue', () => {
     }
     assert.equal(persisted[7].stage_id, 'release')
     assert.equal(persisted[7].status, 'queued', 'no production release runs without explicit owner approval')
+    const replay = await dispatchJob(
+      { correlationId, title: 'integration lifecycle smoke test' },
+      user,
+      { llm, allowWrite: false }
+    )
+    assert.equal(replay.rows.length, 8, 're-dispatch must resume the same job rather than duplicate stage rows')
+    assert.equal((await readJob(correlationId)).length, 8)
 
     await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
