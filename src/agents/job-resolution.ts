@@ -23,7 +23,7 @@
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, completeTask, failTask, newTaskId, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, newTaskId, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
