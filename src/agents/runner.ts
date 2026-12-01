@@ -345,9 +345,9 @@ async function runAgentInner(
   const maxSteps = Math.min(Math.max(agent.max_steps || 8, 1), 20)
 
   const inserted = await query(
-    `INSERT INTO agent_runs (id, agent_id, user_id, status, input) VALUES ($1, $2, $3, 'running', $4)
+    `INSERT INTO agent_runs (id, agent_id, user_id, status, input, task_id, correlation_id) VALUES ($1, $2, $3, 'running', $4, $5, $6)
      ON CONFLICT (id) DO NOTHING RETURNING id`,
-    [runId, agent.id, user.id, input]
+    [runId, agent.id, user.id, input, deps.taskId ?? null, deps.correlationId ?? null]
   )
   if (inserted.rowCount === 0) {
     // Same idempotency key seen before: return the recorded outcome instead of re-running
@@ -553,6 +553,7 @@ async function runAgentInner(
         }
         spend += cost
         if (deps.spendTracker) deps.spendTracker.spentUsdMicros += cost
+        await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
         progress.spendUsdMicros = spend
         if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
           return await finish('error', null, toolCalls, spend, 'Budget exceeded')
@@ -613,6 +614,7 @@ async function runAgentInner(
               if (!r.blocked && r.spentUsdMicros > 0) {
                 spend += r.spentUsdMicros
                 if (deps.spendTracker) deps.spendTracker.spentUsdMicros += r.spentUsdMicros
+                await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
                 progress.spendUsdMicros = spend
                 if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
                   return await finish('error', null, toolCalls, spend, 'Budget exceeded (x402 payments counted)')
