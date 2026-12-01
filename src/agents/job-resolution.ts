@@ -411,11 +411,10 @@ export async function dispatchJob(
     return { correlationId: input.correlationId, stages: jobStageIds(), rows: existingRows, completed: true }
   }
   const priorSpend = await one(
-    `SELECT COALESCE(SUM(ar.spend_usd_micros), 0)::bigint AS spent
-       FROM agent_tasks t
-       JOIN agent_runs ar ON ar.id = t.result->'output'->>'runId'
-      WHERE t.correlation_id = $1 AND t.pipeline_id = $2`,
-    [input.correlationId, JOB_RESOLUTION_PIPELINE_ID]
+    `SELECT COALESCE(SUM(spend_usd_micros), 0)::bigint AS spent
+       FROM agent_runs
+      WHERE correlation_id = $1 AND task_id IS NOT NULL`,
+    [input.correlationId]
   ) as { spent: number | string } | null
   const spendTracker = {
     spentUsdMicros: Number(priorSpend?.spent ?? 0),
