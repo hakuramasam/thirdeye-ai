@@ -3,6 +3,7 @@ import { logger } from 'hono/logger'
 import type { AppEnv } from './lib/types.js'
 import { migrate, dbMode, probe } from './db/index.js'
 import { configProblems } from './lib/env.js'
+import { validateSecrets } from './lib/security.js'
 import { withDatabaseUrl } from './lib/runtime-context.js'
 import { configGuard, healthzBody, livezBody } from './lib/config-guard.js'
 import { seedDemoData } from './db/seed-demo.js'
@@ -37,6 +38,14 @@ app.use(logger())
 app.use('*', async (c, next) => {
   const bindings = c.env as any
   if (bindings?.THIRDEYE_RUNTIME !== 'cloudflare-worker') return next()
+  const secretProblems = validateSecrets({
+    sessionSecret: bindings.SESSION_SECRET ?? process.env.SESSION_SECRET,
+    masterKey: bindings.MASTER_KEY ?? process.env.MASTER_KEY,
+    nodeEnv: bindings.NODE_ENV ?? 'production',
+  })
+  if (secretProblems.length) {
+    return c.json({ error: { message: 'Cloudflare signing secrets are missing or invalid', type: 'configuration', code: 503, missing: secretProblems.map((p) => p.name) } }, 503)
+  }
   const connectionString = String(
     bindings.STAGING_DB?.connectionString ||
     bindings.PRODUCTION_DB?.connectionString ||
