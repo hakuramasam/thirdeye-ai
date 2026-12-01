@@ -285,7 +285,7 @@ export async function heartbeatTask(id: string, ownerAgentId: string, leaseMs = 
  * Recover only expired leases. Under the attempt ceiling a task becomes blocked and unowned;
  * exhausted tasks become failed and retain their last owner for accountability.
  */
-export async function recoverExpiredTasks(maxAttempts = 3): Promise<AgentTaskRow[]> {
+export async function recoverExpiredTasks(maxAttempts = 3, pipelineId?: string | null): Promise<AgentTaskRow[]> {
   const ceiling = Math.min(Math.max(Math.floor(maxAttempts), 1), 10)
   const result = await query(
     `UPDATE agent_tasks
@@ -297,8 +297,9 @@ export async function recoverExpiredTasks(maxAttempts = 3): Promise<AgentTaskRow
             lease_expires_at = NULL,
             updated_at = now()
       WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+        AND ($2::text IS NULL OR pipeline_id = $2)
       RETURNING *`,
-    [ceiling]
+    [ceiling, pipelineId ?? null]
   )
   return result.rows as AgentTaskRow[]
 }
