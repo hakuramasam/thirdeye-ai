@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const { migrate, query, one } = await import('../src/db/index.js')
-const { createTask } = await import('../src/agents/tasks.js')
+const { createTask, claimTask } = await import('../src/agents/tasks.js')
 const {
   JOB_RESOLUTION_WORKFLOW,
   JOB_RESOLUTION_PIPELINE_ID,
@@ -110,6 +110,33 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal((await readJob(correlationId)).length, 8)
 
     await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM users WHERE id = $1`, [userId])
+  })
+
+
+  it('does not advance a stage when its required artifact cannot be persisted', async () => {
+    const correlationId = nextCorrelation()
+    const userId = randomUUID()
+    const wallet = `0x${'8'.repeat(40)}`
+    const user = { id: userId, wallet, role: 'user', created_at: new Date().toISOString() } as any
+    const owner = getJobStage('intake')!.owner
+    await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user')`, [userId, wallet])
+    await query(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
+       VALUES ($1,$2,$3,'execute only intake','stub-model',false,'none',100000,2,'active')`,
+      [owner, userId, owner]
+    )
+    const llm = {
+      call: async () => ({ content: 'x'.repeat(200_001), prompt_tokens: 1, completion_tokens: 1 }),
+    }
+    const result = await dispatchJob({ correlationId, title: 'artifact durability regression' }, user, { llm })
+    assert.equal(result.completed, false)
+    const rows = await readJob(correlationId)
+    assert.equal(rows.length, 1, 'successor stage must not be created after artifact failure')
+    assert.equal(rows[0].status, 'failed')
+    assert.match(String(rows[0].error), /artifact_persistence_failed/)
     await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
     await query(`DELETE FROM users WHERE id = $1`, [userId])
