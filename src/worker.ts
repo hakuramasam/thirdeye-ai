@@ -1,5 +1,6 @@
 import app from './app.js'
 import { dispatchQueuedJobs } from './agents/job-resolution.js'
+import { withDatabaseUrl } from './lib/runtime-context.js'
 
 type WorkerBindings = {
   APP_ENV?: string
@@ -24,11 +25,12 @@ export default {
       console.warn('[thirdeye] scheduled job-resolution dispatch skipped: staging binding/environment required')
       return
     }
-    const run = app.fetch(
-      new Request('https://internal.thirdeye-ai/api/livez'),
-      env as any,
-      ctx as any
-    ).then(async (response) => {
+    const run = withDatabaseUrl(env.STAGING_DB.connectionString, async () => {
+      const response = await app.fetch(
+        new Request('https://internal.thirdeye-ai/api/livez'),
+        env as any,
+        ctx as any
+      )
       if (!response.ok) throw new Error('staging Worker readiness check failed')
       const outcomes = await dispatchQueuedJobs(5)
       console.log('[thirdeye] staging job-resolution tick', JSON.stringify(outcomes))
