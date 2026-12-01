@@ -405,13 +405,15 @@ async function runAgentInner(
           audit
         )
       } catch (e: any) {
-        finalStatus = 'error'
-        finalError = `artifact_persistence_failed: ${String(e?.message ?? e).slice(0, 300)}`
+        if (artifactRequired) {
+          finalStatus = 'error'
+          finalError = `artifact_persistence_failed: ${String(e?.message ?? e).slice(0, 300)}`
+        }
         await createAuditEvent({
           ...audit,
-          eventType: 'run.failed',
-          status: 'failed',
-          metadata: { artifact_store_failed: true, reason: String(e?.message ?? e).slice(0, 300) },
+          eventType: artifactRequired ? 'run.failed' : 'run.completed',
+          status: artifactRequired ? 'failed' : 'succeeded',
+          metadata: { artifact_store_failed: true, required_for_stage: artifactRequired, reason: String(e?.message ?? e).slice(0, 300) },
         }).catch(() => null)
       }
     }
