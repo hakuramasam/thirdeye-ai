@@ -1,8 +1,9 @@
 import { env } from '../lib/env.js'
 import { runtimeDatabaseUrl } from '../lib/runtime-context.js'
+import { schemaSql } from './schema.js'
 
 function activeDatabaseUrl(): string {
-  return runtimeDatabaseUrl() || activeDatabaseUrl()
+  return runtimeDatabaseUrl() || env.databaseUrl
 }
 
 /**
@@ -128,12 +129,11 @@ let migrated = false
 
 export async function migrate(): Promise<void> {
   if (migrated) return
-  const schema = (await import('node:fs')).readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
   if (activeDatabaseUrl()) {
-    await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
+    await query(schemaSql) // pg simple-query protocol allows multi-statement when unparameterized
   } else {
     const db = await getPglite()
-    await db.exec(schema)
+    await db.exec(schemaSql)
   }
   migrated = true
 }
