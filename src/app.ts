@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { logger } from 'hono/logger'
 import type { AppEnv } from './lib/types.js'
-import { migrate, dbMode, probe } from './db/index.js'
+import { migrate, assertSchemaReady, dbMode, probe } from './db/index.js'
 import { configProblems } from './lib/env.js'
 import { validateSecrets } from './lib/security.js'
 import { withDatabaseUrl } from './lib/runtime-context.js'
@@ -55,7 +55,10 @@ app.use('*', async (c, next) => {
   if (!connectionString) {
     return c.json({ error: { message: 'Cloudflare database binding is missing; refusing ephemeral storage', type: 'configuration', code: 503 } }, 503)
   }
-  return withDatabaseUrl(connectionString, next, bindings)
+  return withDatabaseUrl(connectionString, async () => {
+    await assertSchemaReady()
+    return next()
+  }, bindings)
 })
 
 // First, before anything touches the database: refuse the whole API on a deployment whose signing
@@ -68,7 +71,11 @@ let bootstrapped: Promise<void> | null = null
 function bootstrap(): Promise<void> {
   if (!bootstrapped) {
     bootstrapped = (async () => {
-      await migrate()
+      if ((app as any).env?.THIRDEYE_RUNTIME === 'cloudflare-worker') {
+        await assertSchemaReady()
+      } else {
+        await migrate()
+      }
       if (dbMode() === 'pglite') await seedDemoData()
     })().catch((e) => {
       bootstrapped = null
