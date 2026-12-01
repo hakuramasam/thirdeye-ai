@@ -214,12 +214,6 @@ describe('Agents Module C Tests', () => {
     assert.equal(runs.status, 200)
     assert.ok((await runs.json()).runs.length >= 1)
 
-    // delete (soft)
-    const del = await app.request(`/api/agents/${agent.id}`, { method: 'DELETE', headers: H })
-    assert.equal(del.status, 200)
-    const gone = await app.request(`/api/agents/${agent.id}`, { headers: H })
-    assert.equal(gone.status, 404)
-
     // cron trigger: 401 without secret
     const unauth = await app.request('/api/cron/agents', { method: 'POST' })
     assert.equal(unauth.status, 401)
@@ -240,6 +234,12 @@ describe('Agents Module C Tests', () => {
       body: JSON.stringify({ agent_id: agent.id, input: 'staging-only job', pipeline_id: 'job-resolution' }),
     })
     assert.equal(productionJobResolution.status, 403, 'job-resolution must not dispatch outside Cloudflare staging')
+
+    // delete (soft) after the staging-only route has been checked against an active agent.
+    const del = await app.request(`/api/agents/${agent.id}`, { method: 'DELETE', headers: H })
+    assert.equal(del.status, 200)
+    const gone = await app.request(`/api/agents/${agent.id}`, { headers: H })
+    assert.equal(gone.status, 404)
     envMod.cronSecret = ''
     process.env.CRON_SECRET = ''
   })
