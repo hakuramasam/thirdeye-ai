@@ -234,6 +234,23 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal(await frontierStage(correlationId), null, 'a finished job has no frontier')
   })
 
+
+  it('requires the exact claimed workflow owner to advance a stage', async () => {
+    const correlationId = nextCorrelation()
+    const { task } = await openJob({ correlationId, title: 'owner enforcement' })
+    const expectedOwner = getJobStage('intake')!.owner
+    await claimTask(task.id, expectedOwner)
+    await assert.rejects(
+      () => advanceJob(task.id, { verdict: 'forged' }, 'agent_not_the_owner'),
+      (err: any) => err instanceof StageOrderError && err.code === 'owner_unavailable'
+    )
+    const unchanged = await one(`SELECT status, owner_agent_id FROM agent_tasks WHERE id = $1`, [task.id]) as any
+    assert.equal(unchanged.status, 'in_progress')
+    assert.equal(unchanged.owner_agent_id, expectedOwner)
+    const completed = await advanceJob(task.id, { verdict: 'real owner' }, expectedOwner)
+    assert.equal(completed.completed.status, 'completed')
+  })
+
   it('refuses a stage that jumps ahead of the frontier', async () => {
     const correlationId = nextCorrelation()
     const { task: intake } = await openJob({ correlationId, title: 'jump attempt' })
@@ -267,7 +284,7 @@ describe('PH2-005 job resolution queue', () => {
     const step = await advanceJob(intake.id, { verdict: 'intake done' }, getJobStage('intake')!.owner)
     assert.equal(step.next!.stage.id, 'define_success')
     await assert.rejects(
-      () => advanceJob(jumped.id, { verdict: 'shipped' }),
+      () => advanceJob(jumped.id, { verdict: 'shipped' }, getJobStage('release')!.owner),
       (err: any) => err instanceof StageOrderError && err.code === 'stage_out_of_order' && /"define_success" is unfinished/.test(err.message)
     )
     assert.equal((await one(`SELECT status FROM agent_tasks WHERE id = $1`, [jumped.id]) as any).status, 'queued')
