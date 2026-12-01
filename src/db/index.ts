@@ -1,4 +1,9 @@
 import { env } from '../lib/env.js'
+import { runtimeDatabaseUrl } from '../lib/runtime-context.js'
+
+function activeDatabaseUrl(): string {
+  return runtimeDatabaseUrl() || activeDatabaseUrl()
+}
 
 /**
  * Dual-driver database layer.
@@ -16,7 +21,7 @@ let pgPool: any = null
 async function getPglite(): Promise<any> {
   if (!pglite) {
     const { PGlite } = await import('@electric-sql/pglite')
-    const location = env.databaseUrl ? null : (env.pgliteDir ?? 'memory://')
+    const location = activeDatabaseUrl() ? null : (env.pgliteDir ?? 'memory://')
     pglite = new PGlite(location!)
   }
   return pglite
@@ -26,17 +31,17 @@ async function getPool(): Promise<any> {
   if (!pgPool) {
     const pgMod: any = await import('pg')
     const pg = pgMod.default ?? pgMod
-    pgPool = new pg.Pool({ connectionString: env.databaseUrl, max: 5 })
+    pgPool = new pg.Pool({ connectionString: activeDatabaseUrl(), max: 5 })
   }
   return pgPool
 }
 
 export function dbMode(): 'postgres' | 'pglite' {
-  return env.databaseUrl ? 'postgres' : 'pglite'
+  return activeDatabaseUrl() ? 'postgres' : 'pglite'
 }
 
 export async function query(sql: string, params: any[] = []): Promise<QueryResult> {
-  if (env.databaseUrl) {
+  if (activeDatabaseUrl()) {
     const pool = await getPool()
     const res: any = await pool.query(sql, params)
     // Multi-statement simple-query (migrate) returns an ARRAY of results.
@@ -96,7 +101,7 @@ export async function one(sql: string, params: any[] = []): Promise<any | null> 
 
 /** Run fn inside a transaction. q(sql, params) uses the same connection. */
 export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<QueryResult>) => Promise<T>): Promise<T> {
-  if (env.databaseUrl) {
+  if (activeDatabaseUrl()) {
     const pool = await getPool()
     const client = await pool.connect()
     try {
@@ -124,7 +129,7 @@ let migrated = false
 export async function migrate(): Promise<void> {
   if (migrated) return
   const schema = (await import('node:fs')).readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
-  if (env.databaseUrl) {
+  if (activeDatabaseUrl()) {
     await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
   } else {
     const db = await getPglite()
