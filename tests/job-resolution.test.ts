@@ -227,7 +227,7 @@ describe('PH2-005 job resolution queue', () => {
     const visited: string[] = []
 
     const walked = await walkJob(
-      { correlationId, title: 'Build a wallet management dashboard', priority: 'high' },
+      { correlationId, title: 'Build a wallet management dashboard', instruction: 'Review PR #132 at the exact requested revision and report evidence, not assumptions.', priority: 'high' },
       (stage) => {
         visited.push(stage.id)
         return { stage: stage.id, verdict: 'pass' }
@@ -242,6 +242,8 @@ describe('PH2-005 job resolution queue', () => {
     const rows = await readJob(correlationId)
     assert.equal(rows.length, jobStageIds().length)
     assert.deepEqual(rows.map((row) => row.stage_id), jobStageIds())
+    assert.match(rows.find((row) => row.stage_id === 'qa')!.instruction, /Review PR #132/)
+    assert.match(rows.find((row) => row.stage_id === 'sentinel')!.instruction, /Review PR #132/)
 
     for (const [index, row] of rows.entries()) {
       const stage = jobStages()[index]
