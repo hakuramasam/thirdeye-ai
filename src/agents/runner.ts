@@ -371,16 +371,18 @@ async function runAgentInner(
     spend: number,
     error: string | null
   ): Promise<RunResult> => {
-    await query(
-      `UPDATE agent_runs SET status=$1, output=$2, tool_calls=$3, spend_usd_micros=$4, error=$5 WHERE id=$6`,
-      [status, output, toolCalls, spend, error, runId]
-    )
     /**
-     * Address the output before anything hands it on (PH2-003). A store failure must not turn a
-     * finished run into a failed one, and it must not be silent either: the run record keeps the
-     * text, and the audit trail gets a row saying the registry refused it.
+     * Pipeline stages are not complete until their output is durably addressable. A missing or
+     * failed artifact write must fail the run before the dispatcher can advance its task.
      */
+    let finalStatus = status
+    let finalError = error
     let artifact: StoredArtifact | undefined
+    const artifactRequired = Boolean(deps.taskId && deps.pipelineId && deps.stageId)
+    if (status === 'success' && artifactRequired && (!output || !output.trim())) {
+      finalStatus = 'error'
+      finalError = 'artifact_persistence_failed: pipeline stage returned no artifact content'
+    }
     if (status === 'success' && output && output.trim()) {
       try {
         artifact = await storeArtifact(
@@ -401,14 +403,20 @@ async function runAgentInner(
           audit
         )
       } catch (e: any) {
+        finalStatus = 'error'
+        finalError = `artifact_persistence_failed: ${String(e?.message ?? e).slice(0, 300)}`
         await createAuditEvent({
           ...audit,
-          eventType: 'run.completed',
-          status: 'succeeded',
+          eventType: 'run.failed',
+          status: 'failed',
           metadata: { artifact_store_failed: true, reason: String(e?.message ?? e).slice(0, 300) },
         }).catch(() => null)
       }
     }
+    await query(
+      `UPDATE agent_runs SET status=$1, output=$2, tool_calls=$3, spend_usd_micros=$4, error=$5 WHERE id=$6`,
+      [finalStatus, output, toolCalls, spend, finalError, runId]
+    )
     await query(`UPDATE agents SET last_run_at = now() WHERE id = $1`, [agent.id])
     // Bounded await, not fire-and-forget. A serverless function stops the moment the response
     // is returned, so an un-awaited export never leaves the process. The race keeps the run
@@ -432,17 +440,17 @@ async function runAgentInner(
     })
     await Promise.race([spanExport, new Promise((resolve) => setTimeout(resolve, 1200))])
     // Audit last, so the record describes the state the run actually reached.
-    if (status === 'success') {
+    if (finalStatus === 'success') {
       await recordRunCompleted(audit, { toolCalls, spendMicros: spend })
     } else {
       await recordRunFailed(audit, {
-        errorCode: errorCodeFrom(error),
-        errorSummary: error,
+        errorCode: errorCodeFrom(finalError),
+        errorSummary: finalError,
         toolCalls,
         spendMicros: spend,
       })
     }
-    return { runId, status, output, tool_calls: toolCalls, spend_usd_micros: spend, error, ...(artifact ? { artifact } : {}) }
+    return { runId, status: finalStatus, output: finalStatus === 'success' ? output : null, tool_calls: toolCalls, spend_usd_micros: spend, error: finalError, ...(artifact ? { artifact } : {}) }
   }
 
   // Resolve model + LLM. The catalogue row is resolved even when a model is injected, because it
