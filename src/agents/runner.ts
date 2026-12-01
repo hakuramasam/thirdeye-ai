@@ -87,6 +87,8 @@ export type RunnerDeps = {
   delegationDepth?: number
   /** Set by a write-enabled orchestrator to grant this run repo_write for one task. */
   allowWrite?: boolean
+  /** Hard-deny x402 paid HTTP tools for guarded workflow dispatches. */
+  disableX402?: boolean
   /** Comma-separated teammate names, shown to the model when a delegation target is wrong. */
   roster?: string
   /**
@@ -479,7 +481,7 @@ async function runAgentInner(
   // Every agent may read an artifact handed to it, including one delegated to by an orchestrator.
   tools.push(READ_ARTIFACT_TOOL)
   if ((agent as any).can_delegate) tools.push(DELEGATE_TOOL)
-  if (agent.x402_enabled) tools.push(HTTP_FETCH_TOOL)
+  if (agent.x402_enabled && !deps.disableX402) tools.push(HTTP_FETCH_TOOL)
   // Write is granted per run, not per agent row: an orchestrator may hand one task write
   // authority and withhold it from the next, so the grant travels with the run.
   const canWrite = deps.allowWrite ?? ((agent as any).repo_access === 'write')
@@ -575,7 +577,7 @@ async function runAgentInner(
               result = await runRepoWrite(args)
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)
-            } else if (tc.function.name === 'http_fetch' && agent.x402_enabled) {
+            } else if (tc.function.name === 'http_fetch' && agent.x402_enabled && !deps.disableX402) {
               const sellers = typeof agent.x402_allowed_sellers === 'string'
                 ? JSON.parse(agent.x402_allowed_sellers || '[]')
                 : (agent.x402_allowed_sellers ?? [])
@@ -727,6 +729,7 @@ async function runAgentInner(
                       {
                         delegationDepth: depth + 1,
                         allowWrite: granted,
+                        disableX402: deps.disableX402,
                         // The child inherits the chain: same correlation, this run as its parent, and
                         // the task id, so one id traces the whole delegated action.
                         correlationId,
