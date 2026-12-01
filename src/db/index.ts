@@ -127,6 +127,37 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
 
 let migrated = false
 
+/**
+ * Read-only Worker readiness gate. Cloudflare request handlers never execute DDL using the
+ * application database credential; schema changes are applied by a separate migration process.
+ */
+export async function assertSchemaReady(): Promise<void> {
+  const row = await one(
+    `SELECT
+       to_regclass('public.agent_tasks') IS NOT NULL AS has_tasks,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='lease_expires_at') AS has_task_lease,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='user_context') AS has_task_context,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_runs' AND column_name='task_id') AS has_run_task_id,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_runs' AND column_name='correlation_id') AS has_run_correlation_id`
+  ) as {
+    has_tasks: boolean
+    has_task_lease: boolean
+    has_task_context: boolean
+    has_run_task_id: boolean
+    has_run_correlation_id: boolean
+  } | null
+  const missing = [
+    !row?.has_tasks && 'agent_tasks table',
+    !row?.has_task_lease && 'agent_tasks.lease_expires_at',
+    !row?.has_task_context && 'agent_tasks.user_context',
+    !row?.has_run_task_id && 'agent_runs.task_id',
+    !row?.has_run_correlation_id && 'agent_runs.correlation_id',
+  ].filter(Boolean)
+  if (missing.length) {
+    throw new Error(`Cloudflare database schema is not ready; apply controlled migrations for: ${missing.join(', ')}`)
+  }
+}
+
 export async function migrate(): Promise<void> {
   if (migrated) return
   if (activeDatabaseUrl()) {
