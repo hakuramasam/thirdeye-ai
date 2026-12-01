@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "thirdeye-ai",
+  "account_id": "0e4fe710927b58048ec5ceb04e400f56",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-23",
   "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
