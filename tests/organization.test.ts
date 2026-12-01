@@ -98,6 +98,7 @@ test('the shared system states what is built and what is not', () => {
   assert.ok(existsSync(artifacts.implementation), 'artifact store must exist')
   assert.ok(existsSync(tasks.schema), 'task schema must exist')
   assert.ok(existsSync(tasks.validator), 'task validator must exist')
+  assert.ok(existsSync(tasks.implementation), 'durable task persistence implementation must exist')
   assert.match(tasks.status, /not yet/, 'an unfinished task system must say so rather than imply it works')
   assert.match(artifacts.status, /implemented/)
   assert.ok(verification.rule.includes('never the unit that accepts'))

@@ -302,7 +302,8 @@
       "contract": "A task carries an id, the owning pipeline stage, the acceptance criteria it must satisfy and its dependency. Only the owning unit writes its status.",
       "schema": "src/team/schemas/task.schema.json",
       "validator": "src/team/validate.ts",
-      "status": "validated at the delegation boundary; durable task rows are not yet stored, so status lives inside the run record"
+      "status": "Task schema, persistence and atomic claim operations are implemented in PR #86, but not yet merged or wired into the runner; task status is not yet durable on main.",
+      "implementation": "src/agents/tasks.ts"
     },
     "artifacts": {
       "contract": "A stage hands its successor an addressable artifact, not prose in a report, so fidelity survives more than one hop.",

@@ -60,11 +60,11 @@ A stage hands its successor an addressable artifact, not prose: `src/agents/arti
 a sha256 and a correlation id. Tasks are validated against `src/team/schemas/task.schema.json` at the
 delegation boundary by `src/team/validate.ts`.
 
-Two gaps are stated here rather than implied away:
+The durable task spine now has a proposed implementation in PR #86: `src/db/schema.sql` stores task rows,
+`src/agents/tasks.ts` provides idempotent creation, atomic claims, guarded completion/failure and artifact
+references, and `tests/tasks.test.ts` covers concurrency and state invariants. This is not merged, so it is
+not yet available on `main`, and the agent runner does not yet create or claim tasks automatically.
 
-1. Durable task rows do not exist yet. Status lives inside the run record, so a task cannot be resumed by id
-   after the run that created it ends.
-2. Delegation still passes report text alongside the artifact id, so fidelity drops at each hop.
-
-Both are recorded in `organization.json` under `shared_system` and are the next structural work, ahead of any
-new agent role.
+One gap remains: delegation still passes report text alongside the artifact id, so fidelity can drop at each hop.
+The implementation status is tracked in `organization.json` under `shared_system`; runner wiring and artifact-only
+handoffs remain follow-up work.
