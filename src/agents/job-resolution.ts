@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, failTask, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, recoverExpiredTasks, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -342,8 +342,8 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
       `UPDATE agent_tasks
           SET status = 'completed', result = $2::jsonb,
               artifacts = COALESCE($3::jsonb, artifacts),
-              completed_at = now(), updated_at = now()
-        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+              completed_at = now(), updated_at = now(), heartbeat_at = NULL, lease_expires_at = NULL
+        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND lease_expires_at > now()
         RETURNING *`,
       [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
     )
@@ -482,6 +482,7 @@ export async function dispatchJob(
  */
 export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
+  await recoverExpiredTasks(3)
   const pending = await query(
     `SELECT correlation_id, title, stage_id
        FROM agent_tasks
