@@ -97,6 +97,7 @@ describe('PH2-005 job resolution queue', () => {
       assert.equal(artifacts.rowCount, 1, `${row.stage_id} must persist one addressable runner artifact`)
       assert.equal(artifacts.rows[0].stage_id, row.stage_id)
       assert.equal(artifacts.rows[0].pipeline_id, JOB_RESOLUTION_PIPELINE_ID)
+      assert.deepEqual(row.artifacts, [artifacts.rows[0].id], 'task must persist its addressable artifact reference')
     }
     assert.equal(persisted[7].stage_id, 'release')
     assert.equal(persisted[7].status, 'queued', 'no production release runs without explicit owner approval')
