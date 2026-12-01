@@ -45,6 +45,7 @@ export type AgentTaskRow = {
   stage_id: string | null
   title: string
   instruction: string
+  user_context?: string | null
   owner_agent_id: string | null
   status: TaskStatus
   priority: string | null
@@ -66,6 +67,7 @@ export type CreateTaskInput = {
   correlationId: string
   title: string
   instruction: string
+  userContext?: string | null
   pipelineId?: string | null
   stageId?: string | null
   priority?: string | null
@@ -112,6 +114,7 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
   const correlationId = required(input.correlationId, 'a correlation_id')
   const title = required(input.title, 'a title')
   const instruction = required(input.instruction, 'an instruction')
+  const userContext = input.userContext?.trim() || null
   const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : newTaskId()
 
   const pipelineId = input.pipelineId ?? null
@@ -126,7 +129,7 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
      VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,$9::jsonb)
      ON CONFLICT (id) DO NOTHING
      RETURNING *`,
-    [id, correlationId, pipelineId, stageId, title, instruction, priority, parentTaskId, JSON.stringify(artifacts)]
+    [id, correlationId, pipelineId, stageId, title, instruction, userContext, priority, parentTaskId, JSON.stringify(artifacts)]
   )) as AgentTaskRow | null
 
   if (row) return row
@@ -140,6 +143,7 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
     && existing.stage_id === stageId
     && existing.title === title
     && existing.instruction === instruction
+    && (existing.user_context ?? null) === userContext
     && existing.priority === priority
     && existing.parent_task_id === parentTaskId
     // artifacts and result are mutable execution state; they must not invalidate a replay.
