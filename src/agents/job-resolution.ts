@@ -281,7 +281,9 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * a row whose stage is not the job's frontier is refused, so neither a caller nor a model can
  * jump to `release` because it feels finished.
  */
-export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
+export async function advanceJob(taskId: string, output: unknown, ownerAgentId: string): Promise<AdvanceResult> {
+  const accountableOwner = String(ownerAgentId ?? '').trim()
+  if (!accountableOwner) throw new StageOrderError('owner_unavailable', 'an authenticated claimed owner is required to advance a stage')
   return tx(async (q) => {
     const targetResult = await q(
       `SELECT * FROM agent_tasks WHERE id = $1 FOR UPDATE`,
@@ -320,21 +322,12 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       )
     }
 
-    const accountableOwner = ownerAgentId ?? stage.owner
-    let current = row
-    if (current.status === 'queued' || current.status === 'blocked') {
-      const claimed = await q(
-        `UPDATE agent_tasks
-            SET status = 'in_progress', owner_agent_id = $2,
-                started_at = COALESCE(started_at, now()), updated_at = now()
-          WHERE id = $1 AND status IN ('queued','blocked')
-          RETURNING *`,
-        [current.id, accountableOwner]
-      )
-      if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
-      current = claimed.rows[0] as AgentTaskRow
-    } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
-      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under owner "${accountableOwner}"`)
+    if (accountableOwner !== stage.owner) {
+      throw new StageOrderError('owner_unavailable', `stage "${stage.id}" is assigned to "${stage.owner}", not "${accountableOwner}"`)
+    }
+    const current = row
+    if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
+      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under its authenticated claimed owner`)
     }
 
     const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
@@ -502,7 +495,9 @@ export async function walkJob(input: OpenJobInput, run: (stage: JobStage) => unk
     const stage = getJobStage(cursor.stage_id)
     if (!stage) throw new StageOrderError('stage_unknown', `task ${cursor.id} names unknown stage "${cursor.stage_id}"`)
 
-    const step = await advanceJob(cursor.id, await run(stage))
+    const claimed = await claimTask(cursor.id, stage.owner)
+    if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} could not be claimed by declared owner "${stage.owner}"`)
+    const step = await advanceJob(cursor.id, await run(stage), stage.owner)
     rows[rows.length - 1] = step.completed
     if (!step.next) return { correlationId: input.correlationId, stages, rows, completed: true }
 
