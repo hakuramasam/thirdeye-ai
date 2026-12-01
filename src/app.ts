@@ -68,10 +68,10 @@ app.use('*', configGuard(configProblems))
 
 // Ensure schema + (in demo mode) demo data exist before any DB-backed request.
 let bootstrapped: Promise<void> | null = null
-function bootstrap(): Promise<void> {
+function bootstrap(cloudflareWorker = false): Promise<void> {
   if (!bootstrapped) {
     bootstrapped = (async () => {
-      if ((app as any).env?.THIRDEYE_RUNTIME === 'cloudflare-worker') {
+      if (cloudflareWorker) {
         await assertSchemaReady()
       } else {
         await migrate()
@@ -104,8 +104,8 @@ app.get('/api/healthz', async (c) => {
   return c.json(healthzBody(configProblems, dbMode(), undefined, database))
 })
 
-app.use('/api/*', async (_c, next) => {
-  await bootstrap()
+app.use('/api/*', async (c, next) => {
+  await bootstrap((c.env as any)?.THIRDEYE_RUNTIME === 'cloudflare-worker')
   await next()
 })
 
