@@ -55,7 +55,7 @@ app.use('*', async (c, next) => {
   if (!connectionString) {
     return c.json({ error: { message: 'Cloudflare database binding is missing; refusing ephemeral storage', type: 'configuration', code: 503 } }, 503)
   }
-  return withDatabaseUrl(connectionString, next)
+  return withDatabaseUrl(connectionString, next, bindings)
 })
 
 // First, before anything touches the database: refuse the whole API on a deployment whose signing
