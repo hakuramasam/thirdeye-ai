@@ -248,7 +248,7 @@ describe('PH2-005 job resolution queue', () => {
     })
 
     await assert.rejects(
-      () => advanceJob(jumped.id, { verdict: 'shipped' }),
+      () => advanceJob(jumped.id, { verdict: 'shipped' }, getJobStage('release')!.owner),
       (err: any) => {
         assert.ok(err instanceof StageOrderError)
         assert.equal(err.code, 'stage_out_of_order')
@@ -263,7 +263,8 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal((await frontierStage(correlationId))!.stage.id, 'intake')
 
     // Even one stage in, release is still not reachable: the frontier moves, it does not disappear.
-    const step = await advanceJob(intake.id, { verdict: 'intake done' })
+    await claimTask(intake.id, getJobStage('intake')!.owner)
+    const step = await advanceJob(intake.id, { verdict: 'intake done' }, getJobStage('intake')!.owner)
     assert.equal(step.next!.stage.id, 'define_success')
     await assert.rejects(
       () => advanceJob(jumped.id, { verdict: 'shipped' }),
@@ -277,7 +278,7 @@ describe('PH2-005 job resolution queue', () => {
     const { task } = await openJob({ correlationId, title: 'refusals' })
 
     await assert.rejects(
-      () => advanceJob('tsk_does_not_exist', {}),
+      () => advanceJob('tsk_does_not_exist', {}, getJobStage('intake')!.owner),
       (err: any) => err instanceof StageOrderError && err.code === 'task_not_found'
     )
 
@@ -289,14 +290,14 @@ describe('PH2-005 job resolution queue', () => {
       instruction: 'belongs to another pipeline',
     })
     await assert.rejects(
-      () => advanceJob(stranger.id, {}),
+      () => advanceJob(stranger.id, {}, getJobStage('intake')!.owner),
       (err: any) => err instanceof StageOrderError && err.code === 'not_job_resolution'
     )
 
     const walked = await walkJob({ correlationId: nextCorrelation(), title: 'completed twice' }, () => ({ ok: true }))
     const last = walked.rows[walked.rows.length - 1]
     await assert.rejects(
-      () => advanceJob(last.id, {}),
+      () => advanceJob(last.id, {}, getJobStage('accept_close')!.owner),
       (err: any) => err instanceof StageOrderError && err.code === 'job_complete'
     )
 
