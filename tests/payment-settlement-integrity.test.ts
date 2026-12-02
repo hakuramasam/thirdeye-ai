@@ -581,12 +581,18 @@ describe('settlement integrity', () => {
     assert.equal(row.state, 'credited', 'a replay cannot move the existing key credit to the account')
   })
 
-  it('rejects a retry that changes the payment intent destination', async () => {
+  it('rejects a retry that changes both the payment intent and API-key destination', async () => {
     const intentId = 'pin_' + randomUUID().slice(0, 8)
+    const wrongIntentId = 'pin_' + randomUUID().slice(0, 8)
+    const wrongKeyId = 'key_' + randomUUID().slice(0, 8)
+    await query(
+      `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix) VALUES ($1,$2,'wrong destination',$3,$4)`,
+      [wrongKeyId, owner.id, randomUUID().replace(/-/g, ''), `sk-thirdeye-${randomUUID().slice(0, 8)}`]
+    )
     await query(
       `INSERT INTO payment_intents (id, user_id, api_key_id, purpose, expected_usd_micros, expires_at)
-       VALUES ($1,$2,$3,'api_credits',5000000,now() + interval '30 minutes')`,
-      [intentId, owner.id, keyId]
+       VALUES ($1,$2,$3,'api_credits',5000000,now() + interval '30 minutes'), ($4,$2,$5,'api_credits',5000000,now() + interval '30 minutes')`,
+      [intentId, owner.id, keyId, wrongIntentId, wrongKeyId]
     )
     const txHash = '0x' + 'b7'.repeat(32)
     const payment = await recordPayment({
@@ -596,7 +602,7 @@ describe('settlement integrity', () => {
     })
     const mismatched = await creditPaymentDeposit(
       payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
-      { toKeyId: keyId, intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
+      { toKeyId: wrongKeyId, intentId: wrongIntentId, receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
     )
     assert.equal(mismatched.credited, false)
     assert.equal(mismatched.destinationConflict, true)
