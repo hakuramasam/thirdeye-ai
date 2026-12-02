@@ -73,7 +73,7 @@
       "agent_id": "tdt_blockchain",
       "app_slug": "thirdeye-blockchain",
       "kind": "restricted-builder",
-      "permission_profile": "write",
+      "permission_profile": "restricted-builder",
       "guardrail": "No live money, wallet, signer, billing, settlement, production-secret, or schema authority; owner approval remains mandatory."
     },
     {
