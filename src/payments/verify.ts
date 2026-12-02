@@ -265,7 +265,7 @@ export async function verifyDeposit({
     if (!tokenConfig?.oracle || !parsed.raw_amount) return parsed
 
     // Oracle-priced deposit token: quote, guard, then credit with a haircut.
-    const quote = await getTokenPriceUsd(tokenConfig)
+    const quote = await priceProvider(tokenConfig)
     if (!quote) {
       return {
         ok: false,
@@ -458,6 +458,9 @@ export async function findIncomingTransfer(params: {
   candidates.sort((a, b) => (b.value > a.value ? 1 : b.value < a.value ? -1 : 0))
   const pick = candidates[0]
   const registeredToken = chainConfig.tokens.find((t) => t.address.toLowerCase() === pick.token)
+  if (pick.token === NATIVE_SENTINEL && !chainConfig.nativeToken) {
+    return { ok: false, code: 'unsupported_token', message: 'Native coin valuation is not configured for this chain.' }
+  }
 
   // ETH and BNB are both 18 decimals and have no contract to ask.
   let decimals = registeredToken?.decimals ?? (pick.token === NATIVE_SENTINEL ? 18 : undefined)
@@ -487,7 +490,7 @@ export async function findIncomingTransfer(params: {
       to: pick.to,
       raw_amount: pick.value.toString(),
       decimals,
-      registered: Boolean(registeredToken),
+      registered: Boolean(registeredToken || (pick.token === NATIVE_SENTINEL && chainConfig.nativeToken)),
       block_number: Number(receipt.blockNumber ?? 0),
       confirmations: finality.confirmations,
       required_confirmations: finality.required,
@@ -500,10 +503,16 @@ export async function findIncomingTransfer(params: {
  * Value the exact transfer already selected by findIncomingTransfer. This prevents a second
  * receipt scan from selecting a different log when a transaction contains multiple deposits.
  */
-export async function valueIncomingTransfer(transfer: IncomingTransfer): Promise<VerifyResult> {
+export async function valueIncomingTransfer(
+  transfer: IncomingTransfer,
+  priceProvider: typeof getTokenPriceUsd = getTokenPriceUsd
+): Promise<VerifyResult> {
   const chainConfig = CHAINS.find((candidate) => candidate.chainId === transfer.chain_id)
   if (!chainConfig) return { ok: false, code: 'unsupported_token', message: 'Unsupported payment chain.' }
-  const tokenConfig = chainConfig.tokens.find((candidate) => candidate.address.toLowerCase() === transfer.token.toLowerCase())
+  const isNative = transfer.token.toLowerCase() === '0x0000000000000000000000000000000000000000'
+  const tokenConfig = isNative
+    ? chainConfig.nativeToken
+    : chainConfig.tokens.find((candidate) => candidate.address.toLowerCase() === transfer.token.toLowerCase())
   if (!tokenConfig) return { ok: false, code: 'unsupported_token', message: 'Token is not supported on this chain.' }
   let rawAmount: bigint
   try {
@@ -514,9 +523,9 @@ export async function valueIncomingTransfer(transfer: IncomingTransfer): Promise
   if (rawAmount <= 0n) return { ok: false, code: 'zero_amount', message: 'Transfer amount must be positive.' }
   if (!tokenConfig.oracle) {
     const amountMicros = (rawAmount * 1_000_000n) / (10n ** BigInt(tokenConfig.decimals))
-    if (amountMicros <= 0n) return { ok: false, code: 'zero_amount', message: 'Deposit value is below $0.01.' }
+    if (amountMicros < 10_000n) return { ok: false, code: 'zero_amount', message: 'Deposit value is below the $0.01 minimum.' }
     if (amountMicros > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, code: 'deposit_too_large', message: 'Deposit value exceeds the supported accounting range.' }
-    return { ok: true, token: tokenConfig.address, raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
+    return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
   }
   try {
     const quote = await getTokenPriceUsd(tokenConfig)
@@ -535,7 +544,7 @@ export async function valueIncomingTransfer(transfer: IncomingTransfer): Promise
     const amount = Math.floor(netUsd * (1 + bonusBps / 10_000) * 1_000_000)
     return {
       ok: true,
-      token: tokenConfig.address,
+      token: transfer.token.toLowerCase(),
       raw_amount: rawAmount.toString(),
       amount_usd_micros: amount,
       price_usd: quote.priceUsd,
