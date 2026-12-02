@@ -18,17 +18,17 @@ A replay is considered settled only when all of those values match. A different 
 The payment-review and compatibility deposit endpoints use `creditPaymentDeposit`:
 
 1. Lock the payment row with `FOR UPDATE`.
-2. Re-check payment state, status, and required confirmation depth while holding the lock.
+2. Validate the finality verdict and required confirmation depth before settlement; while holding the payment lock, re-check payment state, status, and the supplied confirmation count.
 3. Insert the idempotency/deposit row with destination and payment scope.
 4. Credit either the account ledger or the exact active API key.
-5. Update payment state and payment-intent state.
-6. Append the `credited` payment event.
+5. Update payment state and persist the validated confirmation depth.
+6. Update payment-intent state and append the `credited` payment event.
 
 All six steps run in one database transaction. If the reorg transition obtains the payment lock first, the credit is refused. If the credit transaction obtains it first, a later reorg transition observes `credited` and escalates to reconciliation. A failed payment-event insert rolls the balance write back.
 
 ## Missing receipt and reorg evidence
 
-A single RPC response returning a null transaction receipt is `receipt_unavailable`, not proof of a reorg. The request is retryable and does not mutate payment state. A `reorg_confirmed` result is reserved for independently verified canonical-chain evidence; the current RPC adapter does not emit it yet. Automatic reorg marking therefore remains intentionally disabled until that evidence path exists.
+A single RPC response returning a null transaction receipt is `receipt_unavailable`, not proof of a reorg. The request is retryable and does not mutate payment state. `reorg_confirmed` is returned only when the transaction still reports a prior inclusion block and an independent canonical block lookup at that height reports a different block hash. A missing transaction or a pending transaction remains retryable; failure to obtain the independent evidence never marks a reorg.
 
 No ledger reversal is performed automatically. A credited-then-reorged payment must be flagged for human reconciliation under the existing financial authorization boundary.
 
