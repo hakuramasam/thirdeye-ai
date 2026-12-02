@@ -189,7 +189,7 @@ export async function runTests(args: RunTestsArgs = {}, deps: RoleToolDeps = {})
     files = rawFiles.map((f) => assertTestPath(requireString('runTests', 'files', f)))
   }
 
-  const serverless = deps.serverless ?? Boolean(process.env.VERCEL || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker')
+  const serverless = deps.serverless ?? Boolean(process.env.VERCEL || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' || process.env.NODE_ENV === 'production')
   if (serverless) {
     throw new Error('runTests is disabled in serverless deployments; use the isolated CI test workspace')
   }
