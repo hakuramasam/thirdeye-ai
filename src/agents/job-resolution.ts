@@ -285,7 +285,7 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * a row whose stage is not the job's frontier is refused, so neither a caller nor a model can
  * jump to `release` because it feels finished.
  */
-export async function advanceJob(taskId: string, output: unknown, ownerAgentId: string): Promise<AdvanceResult> {
+export async function advanceJob(taskId: string, output: unknown, ownerAgentId: string, claimToken?: string): Promise<AdvanceResult> {
   const accountableOwner = String(ownerAgentId ?? '').trim()
   if (!accountableOwner) throw new StageOrderError('owner_unavailable', 'an authenticated claimed owner is required to advance a stage')
   return tx(async (q) => {
@@ -330,7 +330,7 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
       throw new StageOrderError('owner_unavailable', `stage "${stage.id}" is assigned to "${stage.owner}", not "${accountableOwner}"`)
     }
     const current = row
-    if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
+    if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner || !claimToken || current.claim_token !== claimToken) {
       throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under its authenticated claimed owner`)
     }
 
@@ -360,10 +360,10 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
       `UPDATE agent_tasks
           SET status = 'completed', result = $2::jsonb,
               artifacts = COALESCE($3::jsonb, artifacts),
-              completed_at = now(), updated_at = now(), heartbeat_at = NULL, lease_expires_at = NULL
-        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND lease_expires_at > now()
+              completed_at = now(), updated_at = now(), heartbeat_at = NULL, lease_expires_at = NULL, claim_token = NULL
+        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND claim_token = $5 AND lease_expires_at > now()
         RETURNING *`,
-      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
+      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner, claimToken]
     )
     if (!done.rows[0]) throw new StageOrderError('not_in_progress', `task ${current.id} could not be completed by its claimed owner`)
     const completed = done.rows[0] as AgentTaskRow
@@ -511,7 +511,7 @@ export async function dispatchJob(
     })
 
     if (result.status !== 'success') {
-      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed')
+      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed', claimed.claim_token ?? undefined)
       rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
@@ -519,7 +519,8 @@ export async function dispatchJob(
     const advanced = await advanceJob(
       claimed.id,
       { runId: result.runId, artifact: result.artifact ?? null, output: result.output, spendUsdMicros: result.spend_usd_micros },
-      agent.id
+      agent.id,
+      claimed.claim_token ?? undefined
     )
     rows[rows.length - 1] = advanced.completed
     if (!advanced.next) return { correlationId: input.correlationId, stages, rows, completed: true }
@@ -601,7 +602,7 @@ export async function walkJob(input: OpenJobInput, run: (stage: JobStage) => unk
 
     const claimed = await claimTask(cursor.id, stage.owner)
     if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} could not be claimed by declared owner "${stage.owner}"`)
-    const step = await advanceJob(cursor.id, await run(stage), stage.owner)
+    const step = await advanceJob(cursor.id, await run(stage), stage.owner, claimed.claim_token ?? undefined)
     rows[rows.length - 1] = step.completed
     if (!step.next) return { correlationId: input.correlationId, stages, rows, completed: true }
 
