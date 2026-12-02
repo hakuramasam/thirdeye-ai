@@ -25,9 +25,12 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { env } from '../lib/env.js'
 
 /** The suite gets three minutes; a run that needs longer is a run that should be split. */
 export const DEFAULT_TEST_TIMEOUT_MS = 180_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
+const FINALIZE_RESERVE_MS = 5_000
 const MAX_OUTPUT_CHARS = 2000
 const MAX_EXEC_BUFFER = 8 * 1024 * 1024
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -35,7 +38,7 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url))
 export type ExecFileFn = (
   file: string,
   args: readonly string[],
-  options: { cwd: string; timeout: number; maxBuffer: number; shell: false; encoding: 'utf8' }
+  options: { cwd: string; timeout: number; maxBuffer: number; shell: false; encoding: 'utf8'; env: Record<string, string | undefined> }
 ) => Promise<{ stdout: string; stderr: string }>
 
 /**
@@ -50,6 +53,10 @@ export type RoleToolDeps = {
   /** Repo root for `run_tests`. Defaults to the directory this module lives in, two up. */
   cwd?: string
   timeoutMs?: number
+  requestTimeoutMs?: number
+  deadlineMs?: number
+  githubRepo?: string
+  serverless?: boolean
 }
 
 const defaultExec = promisify(execFile) as unknown as ExecFileFn
@@ -100,6 +107,34 @@ function redact(text: string, deps: RoleToolDeps): string {
 
 function resolveFetch(deps: RoleToolDeps): typeof fetch {
   return deps.fetch ?? fetch
+}
+
+function configuredRepo(deps: RoleToolDeps): { owner: string; repo: string } {
+  const value = String(deps.githubRepo ?? env.githubRepo ?? 'hakuramasam/thirdeye-ai').trim()
+  const parts = value.split('/')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('Role tools refused: GITHUB_REPO must be owner/repo')
+  return { owner: parts[0], repo: parts[1] }
+}
+
+function assertConfiguredRepo(tool: string, owner: string, repo: string, deps: RoleToolDeps): void {
+  const expected = configuredRepo(deps)
+  if (owner.toLowerCase() !== expected.owner.toLowerCase() || repo.toLowerCase() !== expected.repo.toLowerCase()) {
+    throw new Error(`${tool} refused: repository must be the configured ${expected.owner}/${expected.repo}`)
+  }
+}
+
+/** Every upstream request is abortable and leaves room for the runner to persist its result. */
+async function fetchWithDeadline(deps: RoleToolDeps, url: string, init: RequestInit): Promise<Response> {
+  const remaining = deps.deadlineMs === undefined ? DEFAULT_REQUEST_TIMEOUT_MS : deps.deadlineMs - Date.now() - FINALIZE_RESERVE_MS
+  const timeoutMs = Math.min(deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, remaining)
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new Error('Role tool refused: invocation deadline is exhausted')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await resolveFetch(deps)(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function githubHeaders(token: string): Record<string, string> {
@@ -154,10 +189,32 @@ export async function runTests(args: RunTestsArgs = {}, deps: RoleToolDeps = {})
     files = rawFiles.map((f) => assertTestPath(requireString('runTests', 'files', f)))
   }
 
+  const serverless = deps.serverless ?? Boolean(process.env.VERCEL || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker')
+  if (serverless) {
+    throw new Error('runTests is disabled in serverless deployments; use the isolated CI test workspace')
+  }
+
   const exec = deps.exec ?? defaultExec
   const cwd = deps.cwd ?? REPO_ROOT
-  const timeout = deps.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS
-  const argv = ['tsx', '--test', ...files]
+  const remaining = deps.deadlineMs === undefined ? DEFAULT_TEST_TIMEOUT_MS : deps.deadlineMs - Date.now() - FINALIZE_RESERVE_MS
+  const timeout = Math.min(deps.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS, remaining)
+  if (!Number.isFinite(timeout) || timeout < 1_000) {
+    throw new Error('runTests refused: less than one second remains before the invocation finalization reserve')
+  }
+  // TAP is explicit across Node 20/22/23+. Tests run in an isolated local PGlite process with
+  // all inherited database and service credentials stripped, so read-only agents cannot mutate
+  // the host application's database or call privileged external services from test code.
+  const argv = ['tsx', '--test', '--test-reporter=tap', ...files]
+  const testEnv: Record<string, string | undefined> = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    TMPDIR: process.env.TMPDIR,
+    NODE_ENV: 'test',
+    APP_ENV: 'test',
+    PGLITE_MODE: '1',
+    PGLITE_DIR: 'memory://',
+    CI: '1',
+  }
 
   let stdout = ''
   let stderr = ''
@@ -169,11 +226,11 @@ export async function runTests(args: RunTestsArgs = {}, deps: RoleToolDeps = {})
       maxBuffer: MAX_EXEC_BUFFER,
       shell: false,
       encoding: 'utf8',
+      env: testEnv,
     })
     stdout = String(result?.stdout ?? '')
     stderr = String(result?.stderr ?? '')
   } catch (e: any) {
-    // execFile rejects on a non-zero exit; the TAP summary is still on the error object.
     stdout = String(e?.stdout ?? '')
     stderr = String(e?.stderr ?? '')
     exitCode = typeof e?.code === 'number' ? e.code : 1
@@ -184,7 +241,6 @@ export async function runTests(args: RunTestsArgs = {}, deps: RoleToolDeps = {})
   const fail = tapCount(combined, 'fail')
   const parsed = /^#\s*(?:pass|fail)\s+\d+\s*$/m.test(combined)
   const ok = parsed && fail === 0 && exitCode === 0
-
   return { ok, pass, fail, output: combined.slice(-MAX_OUTPUT_CHARS) }
 }
 
