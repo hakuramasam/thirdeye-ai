@@ -107,11 +107,11 @@ test('the domain is recovered from the first line, and only from a real SIWE fir
 
 test('SIWE chain id must be the single canonical field between Version and Nonce', () => {
   assert.equal(extractSiweChainId(buildSiwe({ nonce: 'abc', chainId: 8453 })), 8453)
-  const statementSpoof = buildSiwe({ nonce: 'abc', chainId: null }).replace('Sign in to Thirdeye AI', 'Sign in to Thirdeye AI\\nChain ID: 8453')
+  const statementSpoof = buildSiwe({ nonce: 'abc', chainId: null }).replace('Sign in to Thirdeye AI', 'Sign in to Thirdeye AI\nChain ID: 8453')
   assert.equal(extractSiweChainId(statementSpoof), null)
-  const duplicate = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Chain ID: 8453', 'Chain ID: 8453\\nChain ID: 4663')
+  const duplicate = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Chain ID: 8453', 'Chain ID: 8453\nChain ID: 4663')
   assert.equal(extractSiweChainId(duplicate), null)
-  const misplaced = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Version: 1\\nChain ID: 8453', 'Chain ID: 8453\\nVersion: 1')
+  const misplaced = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Version: 1\nChain ID: 8453', 'Chain ID: 8453\nVersion: 1')
   assert.equal(extractSiweChainId(misplaced), null)
 })
 
