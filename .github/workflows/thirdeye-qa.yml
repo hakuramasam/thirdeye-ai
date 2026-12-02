@@ -52,7 +52,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          TARGET_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
           CHECK_NAME: thirdeye-qa / independent-review
           CHECK_CONCLUSION: ${{ job.status == 'success' && steps.tests.outcome == 'success' && steps.typecheck.outcome == 'success' && steps.contracts.outcome == 'success' && steps.install.outcome == 'success' && 'success' || 'failure' }}
