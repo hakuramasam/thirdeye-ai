@@ -226,6 +226,16 @@ describe('readCheckRuns', () => {
     assert.equal(res.allGreen, false, 'a failing check on a later page must be observed')
   })
 
+  it('aborts an upstream request when the role-tool deadline expires', async () => {
+    const fetchImpl = (async (_url: any, init: any) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true })
+    })) as unknown as typeof fetch
+    await assert.rejects(
+      () => readCheckRuns({ owner: 'o', repo: 'r', sha: SHA }, deps({ fetch: fetchImpl, requestTimeoutMs: 5 })),
+      /request aborted/
+    )
+  })
+
   it('refuses a repository outside the configured project', async () => {
     const { fetchImpl, seen } = stubFetch([])
     await assert.rejects(
@@ -308,6 +318,7 @@ describe('readDeployStatus', () => {
     const res = await readDeployStatus({ project: 'thirdeye-ai' }, deps({ fetch: fetchImpl }))
 
     assert.equal(seen[0].url, 'https://api.vercel.com/v9/projects/thirdeye-ai/domains')
+    assert.equal(seen[0].method, 'GET', 'domain status is strictly read-only')
     assert.equal(seen[0].headers.authorization, `Bearer ${VERCEL_TOKEN}`)
     assert.deepEqual(res, {
       project: 'thirdeye-ai',
