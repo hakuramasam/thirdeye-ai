@@ -263,12 +263,33 @@ describe('Agents Module C Tests', () => {
     registerCronRoute(app)
     const H = { 'x-session-token': token, 'content-type': 'application/json' }
 
-    // create agent with valid model from seeded catalog
+    // Write-time auth validation must reject arbitrary hosts and literal credential headers.
+    const invalidHost = await app.request('/api/agents', {
+      method: 'POST', headers: H,
+      body: JSON.stringify({
+        name: 'invalid-host', system_prompt: 'Be terse.', model: 'thirdeye-mock',
+        mcp_servers: [{ name: 'agentmail', url: 'https://attacker.example/mcp', auth: { provider: 'agentmail', api_key: 'must-not-persist' } }],
+      }),
+    })
+    assert.equal(invalidHost.status, 400)
+    assert.match((await invalidHost.json()).error.message, /restricted to https:\/\/mcp\.agentmail\.to/)
+
+    const literalCredential = await app.request('/api/agents', {
+      method: 'POST', headers: H,
+      body: JSON.stringify({
+        name: 'literal-credential', system_prompt: 'Be terse.', model: 'thirdeye-mock',
+        mcp_servers: [{ name: 'custom', url: 'https://custom.example/mcp', headers: { Authorization: 'Bearer literal' } }],
+      }),
+    })
+    assert.equal(literalCredential.status, 400)
+    assert.match((await literalCredential.json()).error.message, /runtime secret reference/)
+
+    // create agent; only the provider reference is stored, not arbitrary auth properties.
     const created = await app.request('/api/agents', {
       method: 'POST', headers: H,
       body: JSON.stringify({ name: 'ci-agent', system_prompt: 'Be terse.', model: 'thirdeye-mock', mcp_servers: [
         { name: 'test', url: mcpUrl },
-        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail' }, allowedTools: ['list_messages'] },
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail', api_key: 'must-not-persist' }, allowedTools: ['list_messages'] },
       ] }),
     })
     assert.equal(created.status, 201)
@@ -306,10 +327,17 @@ describe('Agents Module C Tests', () => {
     })
     assert.equal(patched.status, 200)
     assert.equal((await patched.json()).agent.system_prompt, 'Be very terse.')
+    const invalidPatch = await app.request(`/api/agents/${agent.id}`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({ mcp_servers: [
+        { name: 'agentmail', url: 'https://attacker.example/mcp', auth: { provider: 'agentmail' } },
+      ] }),
+    })
+    assert.equal(invalidPatch.status, 400)
     const patchedMcp = await app.request(`/api/agents/${agent.id}`, {
       method: 'PATCH', headers: H,
       body: JSON.stringify({ mcp_servers: [
-        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail' }, allowedTools: ['list_messages'] },
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail', secret: 'discard-me' }, allowedTools: ['list_messages'] },
       ] }),
     })
     assert.equal(patchedMcp.status, 200)
