@@ -4,7 +4,7 @@ import type { AppEnv } from './lib/types.js'
 import { migrate, assertSchemaReady, dbMode, probe } from './db/index.js'
 import { configProblems } from './lib/env.js'
 import { validateSecrets } from './lib/security.js'
-import { withDatabaseUrl } from './lib/runtime-context.js'
+import { withDatabaseUrl, resolveWorkerDatabaseBinding } from './lib/runtime-context.js'
 import { configGuard, healthzBody, livezBody } from './lib/config-guard.js'
 import { seedDemoData } from './db/seed-demo.js'
 
@@ -46,16 +46,11 @@ app.use('*', async (c, next) => {
   if (secretProblems.length) {
     return c.json({ error: { message: 'Cloudflare signing secrets are missing or invalid', type: 'configuration', code: 503, missing: secretProblems.map((p) => p.name) } }, 503)
   }
-  const connectionString = String(
-    bindings.STAGING_DB?.connectionString ||
-    bindings.PRODUCTION_DB?.connectionString ||
-    bindings.DATABASE_URL ||
-    ''
-  ).trim()
-  if (!connectionString) {
-    return c.json({ error: { message: 'Cloudflare database binding is missing; refusing ephemeral storage', type: 'configuration', code: 503 } }, 503)
+  const database = resolveWorkerDatabaseBinding(bindings.APP_ENV, bindings)
+  if (!database) {
+    return c.json({ error: { message: 'Cloudflare database binding does not match APP_ENV; refusing cross-environment or legacy fallback', type: 'configuration', code: 503 } }, 503)
   }
-  return withDatabaseUrl(connectionString, async () => {
+  return withDatabaseUrl(database.connectionString, async () => {
     try {
       await assertSchemaReady()
     } catch (error: any) {
