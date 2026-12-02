@@ -198,7 +198,8 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
             completed_at = now(),
             updated_at = now(),
             heartbeat_at = NULL,
-            lease_expires_at = NULL
+            lease_expires_at = NULL,
+            claim_token = NULL
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND claim_token = $5 AND lease_expires_at > now()
       RETURNING *`,
     [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner, claimToken ?? null]
