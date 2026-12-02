@@ -46,3 +46,17 @@ No agent may administer GitHub, alter rulesets, install Apps, approve its own wo
 7. Reconcile audit records against GitHub actor and check-run IDs.
 
 **Not provisioned by this PR:** GitHub Apps, bot accounts, installation IDs, private keys, webhook secrets, branch protection, rulesets, CI credentials, production or staging settings.
+
+
+## Automated check implementation
+
+Two separate GitHub Actions workflows now define the first operational integration:
+
+- `.github/workflows/thirdeye-qa.yml` runs the agent platform contract validator, TypeScript typecheck and full test suite, then publishes `thirdeye-qa / independent-review`.
+- `.github/workflows/thirdeye-sentinel.yml` runs a deterministic PR diff security screen, then publishes `thirdeye-sentinel / security-review`.
+- `scripts/publish-agent-check.mjs` verifies the event SHA and re-fetches the live PR head immediately before publishing. It refuses stale SHA, wrong base repository, unsupported event, or a missing dedicated App token. There is no shared-token fallback.
+- The two workflows use separate secrets: `THIRDEYE_QA_APP_ID` / `THIRDEYE_QA_APP_PRIVATE_KEY` and `THIRDEYE_SENTINEL_APP_ID` / `THIRDEYE_SENTINEL_APP_PRIVATE_KEY`. Each App must be installed only on this repository with checks:write, contents:read and pull_requests:read.
+
+The SENTINEL automation is deliberately described as a deterministic security screen, not a complete AI security review. It checks added diff lines for common credential patterns, rejects `permissions: write-all` and `pull_request_target` in changed workflows, and runs `git diff --check`. Human SENTINEL review remains required for architecture, authorization, concurrency, replay, data handling and threat-model issues.
+
+Until both Apps are separately provisioned and the repository's ruleset requires both check names, these checks are not operational merge gates. Missing App credentials cause the workflows to fail closed; they never silently publish under the shared Actions identity.
