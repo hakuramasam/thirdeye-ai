@@ -15,8 +15,20 @@ test('every secondary surface is reachable as a path', () => {
     ...(vercel.rewrites ?? []).map((r: { source: string }) => r.source),
     ...(vercel.redirects ?? []).map((r: { source: string }) => r.source),
   ])
-  for (const surface of ['/api/(.*)', '/docs', '/status', '/blog', '/blog/(.*)']) {
+  const expectedRoutes: Record<string, string> = {
+    '/api/(.*)': '/api',
+    '/docs': '/api',
+    '/status': '/api',
+    '/blog': '/api',
+    '/blog/(.*)': '/api',
+  }
+  const routes = new Map<string, string>([
+    ...(vercel.rewrites ?? []).map((r: { source: string; destination: string }) => [r.source, r.destination] as [string, string]),
+    ...(vercel.redirects ?? []).map((r: { source: string; destination: string }) => [r.source, r.destination] as [string, string]),
+  ])
+  for (const [surface, destination] of Object.entries(expectedRoutes)) {
     assert.ok(sources.has(surface), `${surface} must be routed; it is a documented surface`)
+    assert.equal(routes.get(surface), destination, `${surface} must reach its intended API handler, not the SPA shell`)
   }
 })
 
