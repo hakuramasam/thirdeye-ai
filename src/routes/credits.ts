@@ -385,13 +385,6 @@ export function registerCreditsRoutes(app: SessionApp): void {
       // The confirming transition is part of the settlement record, so it is written to the audit
       // log too. Only on the insert: a replay polls this route, and appending the same note on every
       // poll would bury the real transitions without adding a fact.
-      if (!waiting.duplicate) {
-        await logPaymentEvent(waiting.paymentId, 'confirming', {
-          confirmations: finality.confirmations,
-          required: finality.required,
-          observed_block: finality.observedBlock === null ? null : String(finality.observedBlock),
-        })
-      }
       return c.json(
         {
           accepted: true,
@@ -715,13 +708,6 @@ export function registerCreditsRoutes(app: SessionApp): void {
         confirmations: found.finality.confirmations,
         observedBlock: found.finality.observedBlock,
       })
-      if (!waiting.duplicate) {
-        await logPaymentEvent(waiting.paymentId, 'confirming', {
-          confirmations: found.finality.confirmations,
-          required: found.finality.required,
-          observed_block: found.finality.observedBlock === null ? null : String(found.finality.observedBlock),
-        })
-      }
       return c.json({
         accepted: true,
         credited: false,
@@ -734,11 +720,7 @@ export function registerCreditsRoutes(app: SessionApp): void {
       }, 202)
     }
 
-    const verification = await verifyDeposit({
-      chain: chainConfig.id,
-      txHash,
-      fromWallet: user.wallet,
-    })
+    const verification = await valueIncomingTransfer(transfer)
     if (!verification.ok) {
       return c.json({ error: { message: verification.message, type: 'billing', code: verification.code } }, 422)
     }
