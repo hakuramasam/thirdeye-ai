@@ -16,7 +16,7 @@ The current runner imports `planForPipeline`, reads the stage ledger, records st
 - When the model chooses a delegation and no caller-pinned stage is supplied, the runner asks `planForPipeline` for the next permitted stage and rejects a wrong owner or unmet dependency.
 - A caller-pinned stage is treated as an explicit driver decision: the runner records the stage but does not independently select the next stage.
 - Handoffs validate the task contract and fail closed if the delegation audit event cannot be written.
-- Artifacts are stored with IDs, versions, content hashes and task/pipeline/stage references; the HTTP artifact API is owner-scoped and supports bounded reads.
+- Artifacts are stored with IDs, versions and content hashes. Task/pipeline/stage references are optional and are populated for pipeline-scoped delegated runs; in the observed 30-day snapshot only one of seven artifacts had a task ID and none had a pipeline ID. The HTTP artifact API is owner-scoped and supports bounded reads.
 
 This is materially different from the earlier state where stage order and artifact content existed only in prose.
 
