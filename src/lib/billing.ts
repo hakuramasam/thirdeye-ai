@@ -165,6 +165,19 @@ export async function creditPaymentDeposit(
         reason: 'payment_intent_conflict', balance: 0,
       }
     }
+    if (payment.intent_id) {
+      const intent = await q(
+        `SELECT api_key_id FROM payment_intents WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [payment.intent_id, userId]
+      )
+      if (!intent.rows[0] || (intent.rows[0].api_key_id ?? null) !== (opts.toKeyId ?? null)) {
+        return {
+          credited: false, settled: false, state: payment.state, reconciliation: false,
+          destinationConflict: true, scopeConflict: false, ownershipConflict: false,
+          reason: 'payment_intent_destination_conflict', balance: 0,
+        }
+      }
+    }
 
     if (payment.state === 'reorged' || payment.state === 'needs_reconciliation') {
       return {
