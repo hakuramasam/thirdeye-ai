@@ -67,7 +67,7 @@ HERMES had a daily cron expression (`0 9 * * *`) but its latest recorded run was
 | Pipeline definitions | Feature, bugfix and incident JSON definitions exist and tests validate their structure | Zero production pipeline-ID or stage-ID events in the last 30 days. |
 | Runtime stage planning | `planForPipeline` and stage-ledger checks exist in the runner | Dormant unless a caller supplies a pipeline ID; production has no evidence that callers do so. |
 | Correlation-aware audit | Append-oriented `agent_audit_events` and run/tool events exist | 256 audit events and 42 correlations in the observed window. |
-| Addressable artifacts | Artifact registry, content hash, version and read-window API exist | Six artifacts created; only one had a task ID and none had a pipeline ID. |
+| Addressable artifacts | Artifact registry, content hash, version and read-window API exist | Seven artifacts created; only one had a task ID and none had a pipeline ID. |
 | QA and SENTINEL gates | Pipeline stages and role packs define independent responsibilities | No production pipeline-stage evidence; independent approvals on a fixed SHA are not a routine demonstrated gate. |
 | Repository write | PR-only tool, `agent/*` branch validation, path allowlist, secret scan and protected control-plane/money paths | HERMES's production agent row has persistent `repo_access=write`; see authority finding below. |
 
