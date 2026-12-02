@@ -116,7 +116,7 @@ export async function creditPaymentDeposit(
   userId: string,
   amountMicros: number,
   ref: { chain: string; txHash: string; token: string },
-  opts: { toKeyId?: string | null; receivedBy: string; confirmations: number; requiredConfirmations: number }
+  opts: { toKeyId?: string | null; intentId?: string | null; receivedBy: string; confirmations: number; requiredConfirmations: number }
 ): Promise<{
   credited: boolean
   settled: boolean
@@ -155,6 +155,14 @@ export async function creditPaymentDeposit(
         credited: false, settled: false, state: null, reconciliation: false,
         destinationConflict: false, scopeConflict: false, ownershipConflict: false,
         reason: 'payment_not_found', balance: 0,
+      }
+    }
+
+    if (opts.intentId !== undefined && (payment.intent_id ?? null) !== (opts.intentId ?? null)) {
+      return {
+        credited: false, settled: false, state: payment.state, reconciliation: false,
+        destinationConflict: true, scopeConflict: false, ownershipConflict: false,
+        reason: 'payment_intent_conflict', balance: 0,
       }
     }
 
@@ -271,12 +279,13 @@ export async function creditPaymentDeposit(
           SET state = 'credited',
               credited_at = COALESCE(credited_at, now()),
               usd_value_micros = CASE WHEN $2::bigint > 0 THEN $2::bigint ELSE usd_value_micros END,
+              confirmations = GREATEST(COALESCE(confirmations, 0), $5::int),
               status = CASE WHEN status = 'pending_confirmations' THEN 'recorded' ELSE status END
         WHERE id = $1
           AND state = ANY($3::text[])
           AND status = ANY($4::text[])
         RETURNING intent_id`,
-      [paymentId, amountMicros, [...CREDITABLE_STATES], [...CREDITABLE_STATUSES]]
+      [paymentId, amountMicros, [...CREDITABLE_STATES], [...CREDITABLE_STATUSES], opts.confirmations]
     )
     if (!updated.rows[0]) throw new Error('Payment state changed while its row lock was held; credit transaction aborted')
 
