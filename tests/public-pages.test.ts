@@ -101,7 +101,7 @@ test('the docs name the real endpoints rather than a generic promise', async () 
 test('the API guide documents the gateway authentication requirement', async () => {
   await migrate()
   const body = await (await app().request('/docs/api')).text()
-  assert.match(body, /gateway requires a bearer API key in the .*Authorization.*header/i)
+  assert.match(body, /inference endpoints.*require a bearer API key.*Authorization.*header/i)
   assert.match(body, /Enabled model catalogue and per-model pricing\. Requires an API key\./)
   assert.doesNotMatch(body, /the only endpoint that needs no key/i)
   const { registerV1Routes } = await import('../src/routes/v1.js')
