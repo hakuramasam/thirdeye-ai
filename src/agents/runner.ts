@@ -589,7 +589,7 @@ async function runAgentInner(
             ) {
               result = JSON.stringify(await runRoleTool(tc.function.name, args, {
                 githubToken: env.githubToken,
-                vercelToken: env.vercelToken,
+                vercelToken: process.env.VERCEL_TOKEN,
                 githubRepo: env.githubRepo,
                 deadlineMs: hardCeiling,
                 serverless: env.isServerless || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker',
