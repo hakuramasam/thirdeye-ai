@@ -587,7 +587,13 @@ async function runAgentInner(
               // grant falls through to the refusal below instead of creating a pull request.
               (tc.function.name !== 'open_pull_request' || canWrite)
             ) {
-              result = JSON.stringify(await runRoleTool(tc.function.name, args)).slice(0, MAX_TOOL_RESULT_CHARS)
+              result = JSON.stringify(await runRoleTool(tc.function.name, args, {
+                githubToken: env.githubToken,
+                vercelToken: env.vercelToken,
+                githubRepo: env.githubRepo,
+                deadlineMs: hardCeiling,
+                serverless: env.isServerless,
+              })).slice(0, MAX_TOOL_RESULT_CHARS)
             } else if (tc.function.name === 'http_fetch' && agent.x402_enabled) {
               const sellers = typeof agent.x402_allowed_sellers === 'string'
                 ? JSON.parse(agent.x402_allowed_sellers || '[]')
