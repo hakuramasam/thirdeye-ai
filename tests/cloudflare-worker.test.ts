@@ -8,7 +8,7 @@ describe('Cloudflare Worker scheduled execution boundary', () => {
     let scheduledWorkStarted = false
     await worker.scheduled(
       { scheduledTime: Date.now(), cron: '*/5 * * * *' },
-      { APP_ENV: 'production', THIRDEYE_RUNTIME: 'cloudflare-worker' },
+      { APP_ENV: 'production', THIRDEYE_RUNTIME: 'cloudflare-worker', PRODUCTION_DB: { connectionString: 'postgres://prod.example/db' } },
       { waitUntil: () => { scheduledWorkStarted = true } }
     )
     assert.equal(scheduledWorkStarted, false)
