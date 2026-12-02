@@ -26,6 +26,8 @@ export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: num(process.env.PORT, 8787),
   isServerless: !!process.env.VERCEL,
+  /** Only explicit local/test classifications may select embedded PGlite. */
+  appEnv: process.env.APP_ENV ?? '',
 
   /**
    * PREVIEW_DATABASE_URL exists because DATABASE_URL could not be split per target:
@@ -253,6 +255,7 @@ export const configProblems: SecretProblem[] = [
     isServerless: env.isServerless,
     nodeEnv: env.nodeEnv,
     pgliteEnabled: env.pgliteEnabled,
+    appEnv: env.appEnv,
   }),
 ]
 
