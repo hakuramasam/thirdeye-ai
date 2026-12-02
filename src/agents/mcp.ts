@@ -5,7 +5,17 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { assertPublicUrl } from '../lib/ssrf.js'
 import { env } from '../lib/env.js'
 
-export type McpServerConfig = { name: string; url: string; headers?: Record<string, string> }
+export type McpAuthProvider = 'agentmail' | 'cloudflare'
+export type McpServerConfig = {
+  name: string
+  url: string
+  /** Non-secret headers only. Prefer auth references for supported platform MCP servers. */
+  headers?: Record<string, string>
+  /** Resolves a platform credential from runtime environment; never store its value in the DB. */
+  auth?: { provider: McpAuthProvider }
+  /** Exact remote tool names to expose. Omitted means all discovered tools. */
+  allowedTools?: string[]
+}
 
 export type OpenAiTool = {
   type: 'function'
@@ -29,6 +39,80 @@ function mcpPolicy(allowHosts?: string[]) {
   return { allowHosts: allowHosts ?? env.mcpAllowedHosts }
 }
 
+/**
+ * Resolve a supported platform credential without persisting it in agent configuration.
+ * Credentials are bound to the vendor's official hostname and authentication header so a
+ * database-controlled URL cannot exfiltrate a runtime secret to an arbitrary MCP server.
+ */
+type PlatformMcpAuthPolicy = {
+  host: string
+  envName: string
+  header: string
+  format: (value: string) => string
+}
+
+function platformMcpAuthPolicy(provider: unknown): PlatformMcpAuthPolicy {
+  if (provider === 'agentmail') {
+    return { host: 'mcp.agentmail.to', envName: 'AGENTMAIL_API_KEY', header: 'x-api-key', format: (value) => value }
+  }
+  if (provider === 'cloudflare') {
+    return { host: 'mcp.cloudflare.com', envName: 'CLOUDFLARE_API_TOKEN', header: 'Authorization', format: (value) => `Bearer ${value}` }
+  }
+  throw new Error(`Unsupported MCP auth provider: ${String(provider)}`)
+}
+
+/** Validate auth binding and credential-header rules at API write time and again at run time. */
+export function validateMcpServerAuthConfig(
+  srv: Pick<McpServerConfig, 'name' | 'url' | 'headers' | 'auth'>
+): void {
+  const headers = srv.headers ?? {}
+  const credentialHeaders = new Set(['authorization', 'x-api-key'])
+  if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
+    throw new Error('Credential headers must come from the runtime secret reference')
+  }
+  if (!srv.auth) return
+
+  const policy = platformMcpAuthPolicy((srv.auth as any).provider)
+  let url: URL
+  try {
+    url = new URL(srv.url)
+  } catch {
+    throw new Error(`MCP auth for '${srv.name}' requires a valid HTTPS URL`)
+  }
+  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== policy.host || url.port !== '' || url.pathname !== '/mcp' || url.search || url.hash) {
+    throw new Error(`MCP auth provider '${(srv.auth as any).provider}' is restricted to https://${policy.host}/mcp`)
+  }
+}
+
+/**
+ * Resolve a supported platform credential without persisting it in agent configuration.
+ * Credentials are bound to the vendor's official hostname and authentication header so a
+ * database-controlled URL cannot exfiltrate a runtime secret to an arbitrary MCP server.
+ */
+export function resolveMcpHeaders(
+  srv: McpServerConfig,
+  environment: Record<string, string | undefined> = process.env
+): Record<string, string> | undefined {
+  const headers: Record<string, string> = { ...(srv.headers ?? {}) }
+  validateMcpServerAuthConfig(srv)
+  if (!srv.auth) return Object.keys(headers).length ? headers : undefined
+
+  const policy = platformMcpAuthPolicy(srv.auth.provider)
+  const secret = String(environment[policy.envName] ?? '').trim()
+  if (!secret) throw new Error(`MCP server '${srv.name}' requires runtime secret ${policy.envName}`)
+  headers[policy.header] = policy.format(secret)
+  return headers
+}
+
+/** Authenticated platform transports must fail on redirects so runtime credentials never follow them. */
+export function mcpRequestInit(
+  srv: Pick<McpServerConfig, 'auth'>,
+  headers?: Record<string, string>
+): RequestInit | undefined {
+  if (!headers) return undefined
+  return { headers, ...(srv.auth ? { redirect: 'error' as RequestRedirect } : {}) }
+}
+
 function contentToText(content: any[]): string {
   const parts = (content || [])
     .map((b: any) => (b?.type === 'text' ? b.text : null))
@@ -47,6 +131,7 @@ export async function createMcpTools(
   const tools: OpenAiTool[] = []
   const errors: string[] = []
   const clients: { client: Client; serverName: string; toolName: string; url: string }[] = []
+  const connectedClients: Client[] = []
 
   await Promise.all(
     servers.map(async (srv) => {
@@ -57,12 +142,22 @@ export async function createMcpTools(
         // http(s) host before a socket is ever opened. Without this an agent owner could
         // point a server at cloud metadata or an internal service.
         await assertPublicUrl(srv.url, mcpPolicy(opts.allowHosts))
+        const headers = resolveMcpHeaders(srv)
+        if (srv.allowedTools !== undefined) {
+          if (!Array.isArray(srv.allowedTools) || srv.allowedTools.some((name) => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name))) {
+            throw new Error('allowedTools must contain exact tool names using letters, numbers, underscores or hyphens')
+          }
+        }
+        const allowedTools = srv.allowedTools === undefined ? null : new Set(srv.allowedTools)
         const transport = new StreamableHTTPClientTransport(new URL(srv.url), {
-          requestInit: srv.headers ? { headers: srv.headers } : undefined,
+          // Authenticated platform MCP calls must never forward credentials through a redirect.
+          requestInit: mcpRequestInit(srv, headers),
         })
         await client.connect(transport)
+        connectedClients.push(client)
         const res = await client.listTools()
         for (const t of res.tools || []) {
+          if (allowedTools && !allowedTools.has(t.name)) continue
           const fullName = `mcp_${safeName}_${t.name}`
           tools.push({
             type: 'function',
@@ -98,7 +193,7 @@ export async function createMcpTools(
     },
     async close(): Promise<void> {
       await Promise.all(
-        [...new Set(clients.map((c) => c.client))].map((c) => c.close().catch(() => {}))
+        [...new Set(connectedClients)].map((c) => c.close().catch(() => {}))
       )
     },
   }
