@@ -341,6 +341,7 @@ describe('registry', () => {
     assert.equal(authority.get('run_tests'), false)
     assert.equal(authority.get('read_check_runs'), false)
     assert.equal(authority.get('read_deploy_status'), false)
+    assert.match(ROLE_TOOLS.find((tool) => tool.name === 'read_deploy_status')!.description, /does not prove that a deployment succeeded/i)
     for (const tool of ROLE_TOOLS) {
       assert.equal(typeof tool.description, 'string')
       assert.ok(tool.description.length > 20)
