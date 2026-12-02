@@ -135,7 +135,7 @@ export function parseEip1193ChainId(value: unknown): number {
  * statement is not a chain binding: require exactly one Version, Chain ID and Nonce field in order.
  */
 export function extractSiweChainId(raw: string): number | null {
-  const lines = normalizeSiweText(raw).split('\\n')
+  const lines = normalizeSiweText(raw).split('\n')
   const versions = lines.map((line, index) => /^Version: 1$/.test(line) ? index : -1).filter((index) => index >= 0)
   const chains = lines.map((line, index) => /^Chain ID: ([0-9]+)$/.test(line) ? index : -1).filter((index) => index >= 0)
   const nonces = lines.map((line, index) => /^Nonce: [A-Za-z0-9_-]+$/.test(line) ? index : -1).filter((index) => index >= 0)
