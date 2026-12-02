@@ -36,7 +36,8 @@ export default {
         ctx as any
       )
       if (!response.ok) throw new Error('staging Worker readiness check failed')
-      const outcomes = await dispatchQueuedJobs(5)
+      const tickDeadline = Date.now() + 45_000
+      const outcomes = await dispatchQueuedJobs(5, tickDeadline)
       console.log('[thirdeye] staging job-resolution tick', JSON.stringify(outcomes))
     }, env as unknown as Record<string, unknown>)
     ctx.waitUntil(run)
