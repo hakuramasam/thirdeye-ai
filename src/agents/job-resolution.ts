@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, failTask, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, recoverExpiredTasks, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -126,6 +126,9 @@ function jobTaskId(correlationId: string, stageId: string): string {
   const digest = createHash('sha256').update(`${JOB_RESOLUTION_PIPELINE_ID}:${correlationId}:${stageId}`).digest('hex')
   return `tsk_${digest.slice(0, 24)}`
 }
+
+/** Combined staging budget for one complete job-resolution chain: $0.067. */
+export const JOB_RESOLUTION_SPEND_CAP_USD_MICROS = 67_000
 
 export type StageOrderErrorCode =
   | 'task_not_found'
@@ -230,7 +233,7 @@ function instructionFor(stage: JobStage, input: OpenJobInput): string {
   if (stage.does) parts.push(stage.does)
   if (stage.gate) parts.push(`Gate: ${stage.gate}`)
   if (stage.contributors?.length) parts.push(`Contributors (declared parallel): ${stage.contributors.join(', ')}.`)
-  if (input.instruction && stage.n === 1) parts.push(`USER_ADDITIONAL_CONTEXT=${encodeUntrustedForPrompt(input.instruction)}.`)
+  if (input.instruction) parts.push(`USER_ADDITIONAL_CONTEXT=${encodeUntrustedForPrompt(input.instruction)}.`)
   return parts.join(' ')
 }
 
@@ -265,8 +268,9 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
     correlationId: input.correlationId,
     pipelineId: JOB_RESOLUTION_PIPELINE_ID,
     stageId: first.id,
-    title: `${first.title} (${first.id})`,
+    title: input.title,
     instruction: instructionFor(first, input),
+    userContext: input.instruction ?? null,
     priority: input.priority ?? null,
     id: jobTaskId(input.correlationId, first.id),
   })
@@ -281,7 +285,9 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * a row whose stage is not the job's frontier is refused, so neither a caller nor a model can
  * jump to `release` because it feels finished.
  */
-export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
+export async function advanceJob(taskId: string, output: unknown, ownerAgentId: string, claimToken?: string): Promise<AdvanceResult> {
+  const accountableOwner = String(ownerAgentId ?? '').trim()
+  if (!accountableOwner) throw new StageOrderError('owner_unavailable', 'an authenticated claimed owner is required to advance a stage')
   return tx(async (q) => {
     const targetResult = await q(
       `SELECT * FROM agent_tasks WHERE id = $1 FOR UPDATE`,
@@ -320,25 +326,28 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       )
     }
 
-    const accountableOwner = ownerAgentId ?? stage.owner
-    let current = row
-    if (current.status === 'queued' || current.status === 'blocked') {
-      const claimed = await q(
-        `UPDATE agent_tasks
-            SET status = 'in_progress', owner_agent_id = $2,
-                started_at = COALESCE(started_at, now()), updated_at = now()
-          WHERE id = $1 AND status IN ('queued','blocked')
-          RETURNING *`,
-        [current.id, accountableOwner]
-      )
-      if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
-      current = claimed.rows[0] as AgentTaskRow
-    } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
-      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under owner "${accountableOwner}"`)
+    if (accountableOwner !== stage.owner) {
+      throw new StageOrderError('owner_unavailable', `stage "${stage.id}" is assigned to "${stage.owner}", not "${accountableOwner}"`)
+    }
+    const current = row
+    if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner || !claimToken || current.claim_token !== claimToken) {
+      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under its authenticated claimed owner`)
     }
 
     const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
     const artifactId = typeof outputRecord.artifact?.id === 'string' ? outputRecord.artifact.id : null
+    if (!artifactId) {
+      throw new StageOrderError('owner_unavailable', `task ${row.id} has no persisted artifact; refusing stage completion`)
+    }
+    const persistedArtifact = await q(
+      `SELECT id FROM agent_artifacts
+        WHERE id = $1 AND user_id = (SELECT user_id FROM agents WHERE id = $2)
+          AND task_id = $3 AND pipeline_id = $4 AND stage_id = $5`,
+      [artifactId, accountableOwner, row.id, JOB_RESOLUTION_PIPELINE_ID, stage.id]
+    )
+    if (!persistedArtifact.rows[0]) {
+      throw new StageOrderError('owner_unavailable', `artifact ${artifactId} is not durably bound to task ${row.id}`)
+    }
     const artifactRefs = artifactId ? JSON.stringify([artifactId]) : null
     const completedResult = {
       stage: stage.id,
@@ -349,10 +358,10 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       `UPDATE agent_tasks
           SET status = 'completed', result = $2::jsonb,
               artifacts = COALESCE($3::jsonb, artifacts),
-              completed_at = now(), updated_at = now()
-        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+              completed_at = now(), updated_at = now(), heartbeat_at = NULL, lease_expires_at = NULL, claim_token = NULL
+        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND claim_token = $5 AND lease_expires_at > now()
         RETURNING *`,
-      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
+      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner, claimToken]
     )
     if (!done.rows[0]) throw new StageOrderError('not_in_progress', `task ${current.id} could not be completed by its claimed owner`)
     const completed = done.rows[0] as AgentTaskRow
@@ -363,17 +372,18 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
     const nextTaskId = jobTaskId(row.correlation_id, following.id)
     const inserted = await q(
       `INSERT INTO agent_tasks
-         (id, correlation_id, pipeline_id, stage_id, title, instruction,
+         (id, correlation_id, pipeline_id, stage_id, title, instruction, user_context,
           status, priority, parent_task_id, attempt, artifacts)
-       VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,'[]'::jsonb)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,1,'[]'::jsonb)
        RETURNING *`,
       [
         nextTaskId,
         row.correlation_id,
         JOB_RESOLUTION_PIPELINE_ID,
         following.id,
-        `${following.title} (${following.id})`,
-        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }),
+        row.title,
+        instructionFor(following, { correlationId: row.correlation_id, title: row.title, instruction: current.user_context ?? undefined }),
+        current.user_context ?? null,
         row.priority,
         row.id,
       ]
@@ -396,6 +406,23 @@ export async function dispatchJob(
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
   let existingRows = await readJob(input.correlationId)
+  const currentFrontier = await frontierStage(input.correlationId)
+  if (existingRows.length > 0 && !currentFrontier) {
+    return { correlationId: input.correlationId, stages: jobStageIds(), rows: existingRows, completed: true }
+  }
+  const priorSpend = await one(
+    `SELECT COALESCE(SUM(spend_usd_micros), 0)::bigint AS spent
+       FROM agent_runs
+      WHERE correlation_id = $1 AND task_id IS NOT NULL`,
+    [input.correlationId]
+  ) as { spent: number | string } | null
+  const spendTracker = {
+    spentUsdMicros: Number(priorSpend?.spent ?? 0),
+    limitUsdMicros: JOB_RESOLUTION_SPEND_CAP_USD_MICROS,
+  }
+  if (spendTracker.spentUsdMicros >= spendTracker.limitUsdMicros) {
+    throw new StageOrderError('walk_runaway', 'job-wide staging spend cap ($0.067) has been reached')
+  }
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
     const opened = await openJob(input)
@@ -408,9 +435,22 @@ export async function dispatchJob(
       throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" is already claimed; do not dispatch it twice`)
     }
     if (frontier.row?.status === 'failed') {
-      return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
-    }
-    if (frontier.row) {
+      // An explicit retry of the same idempotent job reuses its durable correlation and spend
+      // envelope. Retry is bounded by the task attempt ceiling; exhausted work remains failed.
+      const retried = await one(
+        `UPDATE agent_tasks
+            SET status = 'blocked', owner_agent_id = NULL, error = NULL,
+                heartbeat_at = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE id = $1 AND status = 'failed' AND attempt < 3
+          RETURNING *`,
+        [frontier.row.id]
+      ) as AgentTaskRow | null
+      if (!retried) {
+        return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
+      }
+      cursor = retried
+      existingRows = existingRows.map((row) => row.id === retried.id ? retried : row)
+    } else if (frontier.row) {
       cursor = frontier.row
     } else {
       const prior = existingRows[existingRows.length - 1]
@@ -419,8 +459,9 @@ export async function dispatchJob(
         correlationId: input.correlationId,
         pipelineId: JOB_RESOLUTION_PIPELINE_ID,
         stageId: frontier.stage.id,
-        title: `${frontier.stage.title} (${frontier.stage.id})`,
+        title: input.title || prior?.title || `${frontier.stage.title} (${frontier.stage.id})`,
         instruction: instructionFor(frontier.stage, { correlationId: input.correlationId, title: input.title, instruction: input.instruction }),
+        userContext: input.instruction ?? null,
         priority: input.priority ?? prior?.priority ?? null,
         parentTaskId: prior?.id ?? null,
       })
@@ -432,6 +473,9 @@ export async function dispatchJob(
   const rows: AgentTaskRow[] = existingRows.slice(0, stages.length)
 
   for (;;) {
+    if (deps.deadlineMs && Date.now() >= deps.deadlineMs) {
+      return { correlationId: input.correlationId, stages, rows, completed: false }
+    }
     if (stages.length > STAGES.length) {
       throw new StageOrderError('walk_runaway', `job ${input.correlationId} walked more than ${STAGES.length} stages`)
     }
@@ -456,6 +500,8 @@ export async function dispatchJob(
     const result = await runAgent(agent, claimed.instruction, user, {
       ...deps,
       allowWrite: false,
+      disableX402: true,
+      spendTracker,
       correlationId: input.correlationId,
       taskId: claimed.id,
       pipelineId: JOB_RESOLUTION_PIPELINE_ID,
@@ -463,15 +509,16 @@ export async function dispatchJob(
     })
 
     if (result.status !== 'success') {
-      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed')
+      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed', claimed.claim_token ?? undefined)
       rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
 
     const advanced = await advanceJob(
       claimed.id,
-      { runId: result.runId, artifact: result.artifact ?? null, output: result.output },
-      agent.id
+      { runId: result.runId, artifact: result.artifact ?? null, output: result.output, spendUsdMicros: result.spend_usd_micros },
+      agent.id,
+      claimed.claim_token ?? undefined
     )
     rows[rows.length - 1] = advanced.completed
     if (!advanced.next) return { correlationId: input.correlationId, stages, rows, completed: true }
@@ -483,31 +530,51 @@ export async function dispatchJob(
 }
 
 /**
- * Drive a job from intake to `accept_close`, one stage at a time, handing each stage to `run`.
- *
- * The loop has no stage cursor of its own: it always advances the row it was just given, so the
- * only sequence it can produce is the workflow's. The guard exists to turn a programming error
- * into a refusal instead of an unbounded loop.
+ * Cloudflare staging scheduler entry: discover durable queued jobs and hand them to the same
+ * dispatcher used by the authenticated job workflow. It is deliberately not enabled in production.
+ * Each correlation is selected once per tick; task claims remain the final concurrency guard.
  */
-export async function walkJob(input: OpenJobInput, run: (stage: JobStage) => unknown | Promise<unknown>): Promise<WalkResult> {
-  const opened = await openJob(input)
-  const stages: string[] = [opened.stage.id]
-  const rows: AgentTaskRow[] = [opened.task]
-
-  let cursor = opened.task
-  for (;;) {
-    if (stages.length > STAGES.length) {
-      throw new StageOrderError('walk_runaway', `job ${input.correlationId} walked more than ${STAGES.length} stages`)
+export async function dispatchQueuedJobs(limit = 5, deadlineMs = Date.now() + 45_000): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
+  const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
+  await recoverExpiredTasks(3, JOB_RESOLUTION_PIPELINE_ID)
+  const pending = await query(
+    `SELECT correlation_id, title, stage_id, user_context
+       FROM agent_tasks
+      WHERE pipeline_id = $1 AND status IN ('queued','blocked') AND stage_id <> 'release'
+      ORDER BY created_at, id LIMIT $2`,
+    [JOB_RESOLUTION_PIPELINE_ID, boundedLimit]
+  )
+  const seen = new Set<string>()
+  const outcomes: Array<{ correlationId: string; status: string; error?: string }> = []
+  for (const task of pending.rows as Array<{ correlation_id: string; title: string; stage_id: string; user_context: string | null }>) {
+    if (Date.now() >= deadlineMs) break
+    const correlationId = String(task.correlation_id)
+    if (seen.has(correlationId)) continue
+    seen.add(correlationId)
+    try {
+      const frontier = await frontierStage(correlationId)
+      if (!frontier || frontier.stage.id === 'release' || frontier.row?.status === 'in_progress' || frontier.row?.status === 'failed') {
+        outcomes.push({ correlationId, status: 'skipped' })
+        continue
+      }
+      const owner = frontier.stage.owner
+      const agent = await one(
+        `SELECT * FROM agents WHERE id = $1 AND status = 'active' LIMIT 1`,
+        [owner]
+      ) as AgentRow | null
+      if (!agent) throw new StageOrderError('owner_unavailable', `workflow owner "${owner}" is not active`)
+      const user = await one(`SELECT * FROM users WHERE id = $1`, [agent.user_id]) as UserRow | null
+      if (!user) throw new StageOrderError('owner_unavailable', `workflow owner "${owner}" has no account owner`)
+      const result = await dispatchJob(
+        { correlationId, title: String(task.title ?? correlationId), instruction: task.user_context ?? undefined },
+        user,
+        { allowWrite: false, disableX402: true, deadlineMs }
+      )
+      outcomes.push({ correlationId, status: result.completed ? 'completed' : 'stopped_at_gate' })
+    } catch (error: any) {
+      outcomes.push({ correlationId, status: 'error', error: String(error?.message ?? error).slice(0, 240) })
     }
-    const stage = getJobStage(cursor.stage_id)
-    if (!stage) throw new StageOrderError('stage_unknown', `task ${cursor.id} names unknown stage "${cursor.stage_id}"`)
-
-    const step = await advanceJob(cursor.id, await run(stage))
-    rows[rows.length - 1] = step.completed
-    if (!step.next) return { correlationId: input.correlationId, stages, rows, completed: true }
-
-    stages.push(step.next.stage.id)
-    rows.push(step.next.task)
-    cursor = step.next.task
   }
+  return outcomes
 }
+

@@ -17,6 +17,8 @@ const {
   newTaskId,
   TaskConflictError,
   claimNextTask,
+  recoverExpiredTasks,
+  heartbeatTask,
 } = await import('../src/agents/tasks.js')
 
 /**
@@ -104,8 +106,8 @@ describe('PH2-004 durable task spine', () => {
 
   it('completes an in_progress task and stores the result', async () => {
     const task = await make()
-    await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 })
+    const claimed = await claimTask(task.id, 'agent_qa')
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 }, undefined, claimed?.claim_token ?? undefined)
     assert.equal(done.status, 'completed')
     assert.deepEqual(done.result, { verdict: 'pass', tests: 12 })
     assert.ok(done.completed_at, 'completion must stamp completed_at')
@@ -134,8 +136,8 @@ describe('PH2-004 durable task spine', () => {
 
   it('records a failure and increments the attempt counter', async () => {
     const task = await make()
-    await claimTask(task.id, 'agent_qa')
-    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12')
+    const claimed = await claimTask(task.id, 'agent_qa')
+    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12', claimed?.claim_token ?? undefined)
     assert.equal(failed.status, 'failed')
     assert.equal(failed.error, 'focused suite failed: 2 of 12')
     assert.equal(failed.attempt, 2, 'a failed attempt must be counted as rework')
@@ -144,6 +146,37 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(row.attempt, 2)
     assert.equal(row.status, 'failed')
     assert.equal(row.error, 'focused suite failed: 2 of 12')
+  })
+
+
+  it('expires and recovers a stale claim, while refusing a late heartbeat', async () => {
+    const task = await make()
+    const other = await make({ pipelineId: `pipe_unrelated_${randomUUID()}` })
+    const firstClaim = await claimTask(task.id, 'agent_qa')
+    await claimTask(other.id, 'agent_backend')
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id IN ($1,$2)`, [task.id, other.id])
+    await assert.rejects(() => heartbeatTask(task.id, 'agent_qa', 300_000, firstClaim?.claim_token ?? undefined), (err: any) => err instanceof TaskConflictError)
+    const recovered = await recoverExpiredTasks(3, pipelineId)
+    assert.equal(recovered.length, 1)
+    assert.equal(recovered[0].id, task.id)
+    assert.equal(recovered[0].status, 'blocked')
+    assert.equal(recovered[0].owner_agent_id, null)
+    assert.equal(recovered[0].attempt, 2)
+    const reclaimed = await claimTask(task.id, 'agent_qa')
+    assert.equal(reclaimed?.status, 'in_progress')
+    assert.equal(reclaimed?.owner_agent_id, 'agent_qa')
+    assert.ok(reclaimed?.lease_expires_at)
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, undefined, firstClaim?.claim_token ?? undefined),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await assert.rejects(
+      () => failTask(task.id, 'agent_qa', 'stale failure', firstClaim?.claim_token ?? undefined),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await heartbeatTask(task.id, 'agent_qa', 300_000, reclaimed?.claim_token ?? undefined)
+    const unrelated = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [other.id]) as any
+    assert.equal(unrelated.status, 'in_progress', 'recovery must not cross pipeline boundaries')
   })
 
   it('lists only one pipeline, oldest first', async () => {
@@ -187,8 +220,8 @@ describe('PH2-004 durable task spine', () => {
 
   it('persists artifact references when completing a task', async () => {
     const task = await make()
-    await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
+    const claimed = await claimTask(task.id, 'agent_qa')
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'], claimed?.claim_token ?? undefined)
     assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
   })
 
@@ -201,10 +234,10 @@ describe('PH2-004 durable task spine', () => {
     const untouched = await one('SELECT status, attempt FROM agent_tasks WHERE id = $1', [task.id]) as any
     assert.equal(untouched.status, 'queued')
     assert.equal(untouched.attempt, 1)
-    await claimTask(task.id, 'agent_qa')
-    await failTask(task.id, 'agent_qa', 'first attempt failed')
+    const claimed = await claimTask(task.id, 'agent_qa')
+    await failTask(task.id, 'agent_qa', 'first attempt failed', claimed?.claim_token ?? undefined)
     await assert.rejects(
-      () => failTask(task.id, 'agent_qa', 'duplicate failure'),
+      () => failTask(task.id, 'agent_qa', 'duplicate failure', claimed?.claim_token ?? undefined),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const failed = await one('SELECT status, attempt, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -260,13 +293,13 @@ describe('PH2-004 durable task spine', () => {
 
   it('refuses completion and failure from anyone other than the claimed owner', async () => {
     const task = await make()
-    await claimTask(task.id, 'agent_qa')
+    const claimed = await claimTask(task.id, 'agent_qa')
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, undefined, claimed?.claim_token ?? undefined),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     await assert.rejects(
-      () => failTask(task.id, 'agent_backend', 'forged failure'),
+      () => failTask(task.id, 'agent_backend', 'forged failure', claimed?.claim_token ?? undefined),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const unchanged = await one('SELECT status, owner_agent_id, result, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -274,7 +307,7 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(unchanged.owner_agent_id, 'agent_qa')
     assert.equal(unchanged.result, null)
     assert.equal(unchanged.error, null)
-    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' })
+    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, undefined, claimed?.claim_token ?? undefined)
     assert.equal(completed.status, 'completed')
   })
 
@@ -282,8 +315,8 @@ describe('PH2-004 durable task spine', () => {
     const id = newTaskId()
     const input = { id, correlationId, title: 'replay after completion', instruction: 'immutable request', pipelineId }
     const created = await createTask(input)
-    await claimTask(created.id, 'agent_qa')
-    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'])
+    const claimed = await claimTask(created.id, 'agent_qa')
+    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'], claimed?.claim_token ?? undefined)
     const replay = await createTask(input)
     assert.equal(replay.id, created.id)
     assert.equal(replay.status, 'completed')

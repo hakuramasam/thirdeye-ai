@@ -125,9 +125,14 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   output            text,
   tool_calls        integer NOT NULL DEFAULT 0,
   spend_usd_micros  bigint NOT NULL DEFAULT 0,
+  task_id           text,
+  correlation_id    text,
   error             text,
   created_at        timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS task_id text;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS correlation_id text;
+CREATE INDEX IF NOT EXISTS idx_agent_runs_correlation_task ON agent_runs(correlation_id, task_id);
 
 CREATE TABLE IF NOT EXISTS auth_nonces (
   nonce      text PRIMARY KEY,
@@ -662,3 +667,12 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_pipeline_status ON agent_tasks(pipeline_id, status);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_correlation ON agent_tasks(correlation_id);
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS user_context text;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_token text;
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
+UPDATE agent_tasks
+   SET heartbeat_at = COALESCE(updated_at, started_at, created_at),
+       lease_expires_at = COALESCE(updated_at, started_at, created_at) + interval '5 minutes'
+ WHERE status = 'in_progress' AND lease_expires_at IS NULL;

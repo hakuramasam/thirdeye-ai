@@ -1,4 +1,10 @@
 import { env } from '../lib/env.js'
+import { runtimeDatabaseUrl } from '../lib/runtime-context.js'
+import { schemaSql } from './schema.js'
+
+function activeDatabaseUrl(): string {
+  return runtimeDatabaseUrl() || env.databaseUrl
+}
 
 /**
  * Dual-driver database layer.
@@ -11,32 +17,35 @@ import { env } from '../lib/env.js'
 export type QueryResult = { rows: any[]; rowCount: number }
 
 let pglite: any = null
-let pgPool: any = null
+const pgPools = new Map<string, any>()
 
 async function getPglite(): Promise<any> {
   if (!pglite) {
     const { PGlite } = await import('@electric-sql/pglite')
-    const location = env.databaseUrl ? null : (env.pgliteDir ?? 'memory://')
+    const location = activeDatabaseUrl() ? null : (env.pgliteDir ?? 'memory://')
     pglite = new PGlite(location!)
   }
   return pglite
 }
 
 async function getPool(): Promise<any> {
-  if (!pgPool) {
-    const pgMod: any = await import('pg')
-    const pg = pgMod.default ?? pgMod
-    pgPool = new pg.Pool({ connectionString: env.databaseUrl, max: 5 })
-  }
-  return pgPool
+  const connectionString = activeDatabaseUrl()
+  if (!connectionString) throw new Error('Postgres pool requested without an active database URL')
+  const existing = pgPools.get(connectionString)
+  if (existing) return existing
+  const pgMod: any = await import('pg')
+  const pg = pgMod.default ?? pgMod
+  const pool = new pg.Pool({ connectionString, max: 5 })
+  pgPools.set(connectionString, pool)
+  return pool
 }
 
 export function dbMode(): 'postgres' | 'pglite' {
-  return env.databaseUrl ? 'postgres' : 'pglite'
+  return activeDatabaseUrl() ? 'postgres' : 'pglite'
 }
 
 export async function query(sql: string, params: any[] = []): Promise<QueryResult> {
-  if (env.databaseUrl) {
+  if (activeDatabaseUrl()) {
     const pool = await getPool()
     const res: any = await pool.query(sql, params)
     // Multi-statement simple-query (migrate) returns an ARRAY of results.
@@ -96,7 +105,7 @@ export async function one(sql: string, params: any[] = []): Promise<any | null> 
 
 /** Run fn inside a transaction. q(sql, params) uses the same connection. */
 export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<QueryResult>) => Promise<T>): Promise<T> {
-  if (env.databaseUrl) {
+  if (activeDatabaseUrl()) {
     const pool = await getPool()
     const client = await pool.connect()
     try {
@@ -121,14 +130,62 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
 
 let migrated = false
 
+/**
+ * Read-only Worker readiness gate. Cloudflare request handlers never execute DDL using the
+ * application database credential; schema changes are applied by a separate migration process.
+ */
+export async function assertSchemaReady(): Promise<void> {
+  const row = await one(
+    `SELECT
+       to_regclass('public.agent_tasks') IS NOT NULL AS has_tasks,
+       to_regclass('public.agent_artifacts') IS NOT NULL AS has_artifacts,
+       to_regclass('public.agents') IS NOT NULL AS has_agents,
+       to_regclass('public.users') IS NOT NULL AS has_users,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='lease_expires_at') AS has_task_lease,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='user_context') AS has_task_context,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='owner_agent_id') AS has_task_owner,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='claim_token') AS has_task_claim_token,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='pipeline_id') AS has_task_pipeline,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_tasks' AND column_name='stage_id') AS has_task_stage,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_runs' AND column_name='task_id') AS has_run_task_id,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_runs' AND column_name='correlation_id') AS has_run_correlation_id,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_runs' AND column_name='spend_usd_micros') AS has_run_spend,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_artifacts' AND column_name='task_id') AS has_artifact_task_id,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_artifacts' AND column_name='pipeline_id') AS has_artifact_pipeline,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_artifacts' AND column_name='stage_id') AS has_artifact_stage,
+       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='agent_artifacts' AND column_name='user_id') AS has_artifact_user`
+  ) as Record<string, boolean> | null
+  const missing = [
+    !row?.has_tasks && 'agent_tasks table',
+    !row?.has_artifacts && 'agent_artifacts table',
+    !row?.has_agents && 'agents table',
+    !row?.has_users && 'users table',
+    !row?.has_task_lease && 'agent_tasks.lease_expires_at',
+    !row?.has_task_context && 'agent_tasks.user_context',
+    !row?.has_task_owner && 'agent_tasks.owner_agent_id',
+    !row?.has_task_claim_token && 'agent_tasks.claim_token',
+    !row?.has_task_pipeline && 'agent_tasks.pipeline_id',
+    !row?.has_task_stage && 'agent_tasks.stage_id',
+    !row?.has_run_task_id && 'agent_runs.task_id',
+    !row?.has_run_correlation_id && 'agent_runs.correlation_id',
+    !row?.has_run_spend && 'agent_runs.spend_usd_micros',
+    !row?.has_artifact_task_id && 'agent_artifacts.task_id',
+    !row?.has_artifact_pipeline && 'agent_artifacts.pipeline_id',
+    !row?.has_artifact_stage && 'agent_artifacts.stage_id',
+    !row?.has_artifact_user && 'agent_artifacts.user_id',
+  ].filter(Boolean)
+  if (missing.length) {
+    throw new Error(`Cloudflare database schema is not ready; apply controlled migrations for: ${missing.join(', ')}`)
+  }
+}
+
 export async function migrate(): Promise<void> {
   if (migrated) return
-  const schema = (await import('node:fs')).readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
-  if (env.databaseUrl) {
-    await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
+  if (activeDatabaseUrl()) {
+    await query(schemaSql) // pg simple-query protocol allows multi-statement when unparameterized
   } else {
     const db = await getPglite()
-    await db.exec(schema)
+    await db.exec(schemaSql)
   }
   migrated = true
 }

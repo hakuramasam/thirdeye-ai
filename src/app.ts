@@ -1,8 +1,10 @@
 import { Hono } from 'hono'
 import { logger } from 'hono/logger'
 import type { AppEnv } from './lib/types.js'
-import { migrate, dbMode, probe } from './db/index.js'
+import { migrate, assertSchemaReady, dbMode, probe } from './db/index.js'
 import { configProblems } from './lib/env.js'
+import { validateSecrets } from './lib/security.js'
+import { withDatabaseUrl, resolveWorkerDatabaseBinding } from './lib/runtime-context.js'
 import { configGuard, healthzBody, livezBody } from './lib/config-guard.js'
 import { seedDemoData } from './db/seed-demo.js'
 
@@ -31,6 +33,50 @@ const app = new Hono<AppEnv>()
 
 app.use(logger())
 
+// Cloudflare bindings are request-scoped. Resolve Hyperdrive inside AsyncLocalStorage rather than
+// mutating process.env, which is shared by concurrent requests in a Worker isolate.
+app.use('*', async (c, next) => {
+  const bindings = c.env as any
+  if (bindings?.THIRDEYE_RUNTIME !== 'cloudflare-worker') return next()
+
+  // Liveness must remain independent of database, secrets and schema health.
+  const pathname = new URL(c.req.url).pathname
+  if (pathname === '/api/livez') return next()
+
+  const database = resolveWorkerDatabaseBinding(bindings.APP_ENV, bindings)
+  if (!database) {
+    return c.json({ error: { message: 'Cloudflare database binding is unavailable for this environment', type: 'configuration', code: 503 } }, 503)
+  }
+
+  return withDatabaseUrl(database.connectionString, async () => {
+    // Readiness performs its own bounded DB probe; do not block it on schema validation.
+    if (pathname === '/api/healthz') return next()
+
+    const secretProblems = validateSecrets({
+      sessionSecret: bindings.SESSION_SECRET ?? process.env.SESSION_SECRET,
+      masterKey: bindings.MASTER_KEY ?? process.env.MASTER_KEY,
+      nodeEnv: bindings.NODE_ENV ?? 'production',
+    })
+    if (secretProblems.length) {
+      return c.json({ error: { message: 'Cloudflare signing secrets are missing or invalid', type: 'configuration', code: 503, missing: secretProblems.map((p) => p.name) } }, 503)
+    }
+
+    try {
+      await assertSchemaReady()
+    } catch (error: any) {
+      console.error('[thirdeye] Cloudflare schema readiness failed:', error)
+      return c.json({
+        error: {
+          message: 'Cloudflare database schema is not ready',
+          type: 'configuration',
+          code: 503,
+        },
+      }, 503)
+    }
+    return next()
+  }, bindings)
+})
+
 // First, before anything touches the database: refuse the whole API on a deployment whose signing
 // secrets or database configuration failed validation, naming the variable instead of dying as a
 // bare 500 or, worse, serving an in-memory database that silently loses every write.
@@ -38,10 +84,14 @@ app.use('*', configGuard(configProblems))
 
 // Ensure schema + (in demo mode) demo data exist before any DB-backed request.
 let bootstrapped: Promise<void> | null = null
-function bootstrap(): Promise<void> {
+function bootstrap(cloudflareWorker = false): Promise<void> {
   if (!bootstrapped) {
     bootstrapped = (async () => {
-      await migrate()
+      if (cloudflareWorker) {
+        await assertSchemaReady()
+      } else {
+        await migrate()
+      }
       if (dbMode() === 'pglite') await seedDemoData()
     })().catch((e) => {
       bootstrapped = null
@@ -70,8 +120,8 @@ app.get('/api/healthz', async (c) => {
   return c.json(healthzBody(configProblems, dbMode(), undefined, database))
 })
 
-app.use('/api/*', async (_c, next) => {
-  await bootstrap()
+app.use('/api/*', async (c, next) => {
+  await bootstrap((c.env as any)?.THIRDEYE_RUNTIME === 'cloudflare-worker')
   await next()
 })
 

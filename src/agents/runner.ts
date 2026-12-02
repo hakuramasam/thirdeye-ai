@@ -87,6 +87,10 @@ export type RunnerDeps = {
   delegationDepth?: number
   /** Set by a write-enabled orchestrator to grant this run repo_write for one task. */
   allowWrite?: boolean
+  /** Hard-deny x402 paid HTTP tools for guarded workflow dispatches. */
+  disableX402?: boolean
+  /** Shared, durable-job spend envelope across every stage and delegated child. */
+  spendTracker?: { spentUsdMicros: number; limitUsdMicros: number }
   /** Comma-separated teammate names, shown to the model when a delegation target is wrong. */
   roster?: string
   /**
@@ -336,13 +340,14 @@ async function runAgentInner(
     stageId: deps.stageId ?? null,
   }
   const startedAt = Date.now()
-  const budget = Number(agent.budget_usd_micros)
+  const sharedRemaining = deps.spendTracker ? Math.max(0, deps.spendTracker.limitUsdMicros - deps.spendTracker.spentUsdMicros) : Number.POSITIVE_INFINITY
+  const budget = Math.min(Number(agent.budget_usd_micros), sharedRemaining)
   const maxSteps = Math.min(Math.max(agent.max_steps || 8, 1), 20)
 
   const inserted = await query(
-    `INSERT INTO agent_runs (id, agent_id, user_id, status, input) VALUES ($1, $2, $3, 'running', $4)
+    `INSERT INTO agent_runs (id, agent_id, user_id, status, input, task_id, correlation_id) VALUES ($1, $2, $3, 'running', $4, $5, $6)
      ON CONFLICT (id) DO NOTHING RETURNING id`,
-    [runId, agent.id, user.id, input]
+    [runId, agent.id, user.id, input, deps.taskId ?? null, deps.correlationId ?? null]
   )
   if (inserted.rowCount === 0) {
     // Same idempotency key seen before: return the recorded outcome instead of re-running
@@ -371,16 +376,18 @@ async function runAgentInner(
     spend: number,
     error: string | null
   ): Promise<RunResult> => {
-    await query(
-      `UPDATE agent_runs SET status=$1, output=$2, tool_calls=$3, spend_usd_micros=$4, error=$5 WHERE id=$6`,
-      [status, output, toolCalls, spend, error, runId]
-    )
     /**
-     * Address the output before anything hands it on (PH2-003). A store failure must not turn a
-     * finished run into a failed one, and it must not be silent either: the run record keeps the
-     * text, and the audit trail gets a row saying the registry refused it.
+     * Pipeline stages are not complete until their output is durably addressable. A missing or
+     * failed artifact write must fail the run before the dispatcher can advance its task.
      */
+    let finalStatus = status
+    let finalError = error
     let artifact: StoredArtifact | undefined
+    const artifactRequired = Boolean(deps.taskId && deps.pipelineId && deps.stageId)
+    if (status === 'success' && artifactRequired && (!output || !output.trim())) {
+      finalStatus = 'error'
+      finalError = 'artifact_persistence_failed: pipeline stage returned no artifact content'
+    }
     if (status === 'success' && output && output.trim()) {
       try {
         artifact = await storeArtifact(
@@ -401,14 +408,22 @@ async function runAgentInner(
           audit
         )
       } catch (e: any) {
+        if (artifactRequired) {
+          finalStatus = 'error'
+          finalError = `artifact_persistence_failed: ${String(e?.message ?? e).slice(0, 300)}`
+        }
         await createAuditEvent({
           ...audit,
-          eventType: 'run.completed',
-          status: 'succeeded',
-          metadata: { artifact_store_failed: true, reason: String(e?.message ?? e).slice(0, 300) },
+          eventType: artifactRequired ? 'run.failed' : 'run.completed',
+          status: artifactRequired ? 'failed' : 'succeeded',
+          metadata: { artifact_store_failed: true, required_for_stage: artifactRequired, reason: String(e?.message ?? e).slice(0, 300) },
         }).catch(() => null)
       }
     }
+    await query(
+      `UPDATE agent_runs SET status=$1, output=$2, tool_calls=$3, spend_usd_micros=$4, error=$5 WHERE id=$6`,
+      [finalStatus, output, toolCalls, spend, finalError, runId]
+    )
     await query(`UPDATE agents SET last_run_at = now() WHERE id = $1`, [agent.id])
     // Bounded await, not fire-and-forget. A serverless function stops the moment the response
     // is returned, so an un-awaited export never leaves the process. The race keeps the run
@@ -423,26 +438,26 @@ async function runAgentInner(
         'agent.id': agent.id,
         'agent.name': agent.name,
         'agent.model': agent.model,
-        'agent.status': status,
+        'agent.status': finalStatus,
         'agent.tool_calls': toolCalls,
         'agent.spend_usd_micros': spend,
         'run.id': runId,
-        ...(error ? { 'agent.error': error.slice(0, 300) } : {}),
+        ...(finalError ? { 'agent.error': finalError.slice(0, 300) } : {}),
       },
     })
     await Promise.race([spanExport, new Promise((resolve) => setTimeout(resolve, 1200))])
     // Audit last, so the record describes the state the run actually reached.
-    if (status === 'success') {
+    if (finalStatus === 'success') {
       await recordRunCompleted(audit, { toolCalls, spendMicros: spend })
     } else {
       await recordRunFailed(audit, {
-        errorCode: errorCodeFrom(error),
-        errorSummary: error,
+        errorCode: errorCodeFrom(finalError),
+        errorSummary: finalError,
         toolCalls,
         spendMicros: spend,
       })
     }
-    return { runId, status, output, tool_calls: toolCalls, spend_usd_micros: spend, error, ...(artifact ? { artifact } : {}) }
+    return { runId, status: finalStatus, output: finalStatus === 'success' ? output : null, tool_calls: toolCalls, spend_usd_micros: spend, error: finalError, ...(artifact ? { artifact } : {}) }
   }
 
   // Resolve model + LLM. The catalogue row is resolved even when a model is injected, because it
@@ -471,7 +486,7 @@ async function runAgentInner(
   // Every agent may read an artifact handed to it, including one delegated to by an orchestrator.
   tools.push(READ_ARTIFACT_TOOL)
   if ((agent as any).can_delegate) tools.push(DELEGATE_TOOL)
-  if (agent.x402_enabled) tools.push(HTTP_FETCH_TOOL)
+  if (agent.x402_enabled && !deps.disableX402) tools.push(HTTP_FETCH_TOOL)
   // Write is granted per run, not per agent row: an orchestrator may hand one task write
   // authority and withhold it from the next, so the grant travels with the run.
   const canWrite = deps.allowWrite ?? ((agent as any).repo_access === 'write')
@@ -524,6 +539,14 @@ async function runAgentInner(
           ? computeCostMicros(modelRow, res.prompt_tokens, res.completion_tokens, env.platformMarginPct, byok)
           : 0
       if (cost > 0) {
+        // Refuse before charging: checking the shared envelope after payForStep would allow
+        // one model response to overshoot the job-wide cap by its entire cost.
+        if (
+          spend + cost > Number(agent.budget_usd_micros) ||
+          (deps.spendTracker && deps.spendTracker.spentUsdMicros + cost > deps.spendTracker.limitUsdMicros)
+        ) {
+          return await finish('error', null, toolCalls, spend, 'Budget exceeded')
+        }
         // The agent's own pot pays first, the owner's ledger covers the rest. A step that
         // neither can settle in full is refused rather than half-charged.
         const paid = await payForStep({
@@ -537,10 +560,11 @@ async function runAgentInner(
           return await finish('error', null, toolCalls, spend, 'Insufficient credits. Top up with USDC (Base) or USDG (Robinhood Chain) on the Deposit page.')
         }
         spend += cost
+        if (deps.spendTracker) deps.spendTracker.spentUsdMicros += cost
+        // Update crash-path counters before the fallible checkpoint write. If Postgres fails,
+        // runAgent's outer catch must still record the provider cost already incurred.
         progress.spendUsdMicros = spend
-        if (spend > budget) {
-          return await finish('error', null, toolCalls, spend, 'Budget exceeded')
-        }
+        await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
       }
 
       if (res.tool_calls && res.tool_calls.length > 0) {
@@ -567,7 +591,7 @@ async function runAgentInner(
               result = await runRepoWrite(args)
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)
-            } else if (tc.function.name === 'http_fetch' && agent.x402_enabled) {
+            } else if (tc.function.name === 'http_fetch' && agent.x402_enabled && !deps.disableX402) {
               const sellers = typeof agent.x402_allowed_sellers === 'string'
                 ? JSON.parse(agent.x402_allowed_sellers || '[]')
                 : (agent.x402_allowed_sellers ?? [])
@@ -596,8 +620,10 @@ async function runAgentInner(
               }
               if (!r.blocked && r.spentUsdMicros > 0) {
                 spend += r.spentUsdMicros
+                if (deps.spendTracker) deps.spendTracker.spentUsdMicros += r.spentUsdMicros
+                await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
                 progress.spendUsdMicros = spend
-                if (spend > budget) {
+                if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
                   return await finish('error', null, toolCalls, spend, 'Budget exceeded (x402 payments counted)')
                 }
               }
@@ -719,6 +745,8 @@ async function runAgentInner(
                       {
                         delegationDepth: depth + 1,
                         allowWrite: granted,
+                        disableX402: deps.disableX402,
+                        spendTracker: deps.spendTracker,
                         // The child inherits the chain: same correlation, this run as its parent, and
                         // the task id, so one id traces the whole delegated action.
                         correlationId,

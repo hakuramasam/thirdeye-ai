@@ -1,6 +1,6 @@
 /** Agent CRUD, manual run, run history, and the cron trigger endpoint. */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { query, one } from '../db/index.js'
 import { env } from '../lib/env.js'
 import type { SessionApp } from '../lib/session.js'
@@ -8,6 +8,7 @@ import { requireUser } from '../lib/session.js'
 import { parseCron, isCronDue } from '../agents/cron.js'
 import { runAgent, type AgentRow } from '../agents/runner.js'
 import { pipelineIds } from '../agents/pipeline.js'
+import { dispatchJob, JOB_RESOLUTION_PIPELINE_ID } from '../agents/job-resolution.js'
 import { acquireScheduleLock, finishScheduleLock, cronSlotKey } from '../agents/schedule-lock.js'
 
 type McpServerIn = { name?: string; url?: string; headers?: Record<string, string> }
@@ -283,7 +284,7 @@ function scheduledBrief(now: Date): string {
 }
 
 /**
- * POST /api/cron/agents — Vercel cron / external pinger entry.
+ * POST /api/cron/agents — Cloudflare scheduled / external pinger entry.
  * No session: guarded by Bearer CRON_SECRET. Runs every active, cron-set agent
  * that is due, sequentially, capped at 20 per invocation.
  */
@@ -313,7 +314,7 @@ export function registerCronRoute(app: SessionApp): void {
       const rawPipeline = body?.pipeline_id
       const hasPipeline = rawPipeline !== undefined && rawPipeline !== null && rawPipeline !== ''
       const pipelineId = hasPipeline ? String(rawPipeline).toLowerCase() : null
-      if (hasPipeline && !pipelineIds().includes(pipelineId as string)) {
+      if (hasPipeline && pipelineId !== JOB_RESOLUTION_PIPELINE_ID && !pipelineIds().includes(pipelineId as string)) {
         return c.json({ error: { message: `Unknown pipeline_id "${String(pipelineId).slice(0, 40)}". Declared: ${pipelineIds().join(', ')}`, type: 'invalid_request' } }, 400)
       }
 
@@ -327,6 +328,37 @@ export function registerCronRoute(app: SessionApp): void {
           return c.json({ triggered: [], skipped: [{ agent_id: opsRun, reason: 'idempotency key already used or in flight' }] })
         }
       }
+      if (pipelineId === JOB_RESOLUTION_PIPELINE_ID) {
+        // Durable job-resolution execution is deliberately restricted to the Cloudflare staging
+        // Worker. Production and local callers cannot turn the job scheduler on via this endpoint.
+        if ((c.env as any)?.APP_ENV !== 'staging') {
+          if (lock) await finishScheduleLock(lock.id, lock.runId, 'FAILED', { reason: 'job_resolution_staging_only' })
+          return c.json({ error: { message: 'job-resolution dispatch is staging-only', type: 'forbidden', code: 403 } }, 403)
+        }
+        try {
+          const correlationId = idem
+            ? `corr_jobres_${createHash('sha256').update(`${opsRun}:${idem}`).digest('hex').slice(0, 32)}`
+            : `corr_jobres_${randomUUID()}`
+          const result = await dispatchJob(
+            { correlationId, title: input.slice(0, 120), instruction: input.slice(0, 4000) },
+            user,
+            { allowWrite: false, disableX402: true }
+          )
+          const failed = result.rows.some((task) => task.status === 'failed')
+          if (lock) {
+            await finishScheduleLock(lock.id, lock.runId, failed ? 'FAILED' : 'COMPLETED', {
+              correlation_id: correlationId,
+              stages: result.stages,
+              release_gate: 'owner_approval_required',
+            })
+          }
+          return c.json({ triggered: [opsRun], results: [{ agent_id: opsRun, ...result }] })
+        } catch (error: any) {
+          if (lock) await finishScheduleLock(lock.id, lock.runId, 'FAILED', { reason: String(error?.message ?? error).slice(0, 240) })
+          return c.json({ error: { message: String(error?.message ?? error).slice(0, 300), type: 'job_dispatch_failed', code: 422 } }, 422)
+        }
+      }
+
       const r = await runAgent(row as AgentRow, input.slice(0, 4000), user, { ...(lock ? { runId: lock.runId } : {}), ...(pipelineId ? { pipelineId } : {}) })
       if (lock) await finishScheduleLock(lock.id, lock.runId, r.status === 'success' ? 'COMPLETED' : 'FAILED')
       return c.json({ triggered: [opsRun], results: [{ agent_id: opsRun, ...r }] })
@@ -392,6 +424,6 @@ export function registerCronRoute(app: SessionApp): void {
     }
     return c.json({ triggered, results, skipped, slot })
   }
-  // Vercel cron sends GET with `Authorization: Bearer $CRON_SECRET`; accept both.
+  // External pingers send GET with `Authorization: Bearer $CRON_SECRET`; accept both.
   app.on(['GET', 'POST'], '/api/cron/agents', handler)
 }

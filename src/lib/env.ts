@@ -1,5 +1,6 @@
 import { randomBytes, createCipheriv, createDecipheriv, createHash } from 'node:crypto'
 import { validateDatabase, validateSecrets, type SecretProblem } from './security.js'
+import { runtimeBinding, runtimeBindings } from './runtime-context.js'
 
 /** Central typed config. Everything optional for dev/demo; set in production. */
 const num = (v: string | undefined, d: number) => (v == null || v === '' ? d : Number(v))
@@ -22,22 +23,18 @@ export const msSettingBetween = (v: string | undefined, d: number, lo: number, h
   return n
 }
 
-export const env = {
+const baseEnv = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: num(process.env.PORT, 8787),
-  isServerless: !!process.env.VERCEL,
+  isServerless: process.env.THIRDEYE_RUNTIME === 'cloudflare-worker',
 
   /**
-   * PREVIEW_DATABASE_URL exists because DATABASE_URL could not be split per target:
-   * a preview-scoped DATABASE_URL is set in the Vercel project and still does not reach
-   * the preview runtime, which keeps booting against the production database. A separate
-   * name is honoured, so a preview that sets it talks to a Neon branch and can never
-   * write live rows. Unset in production, so production behaviour is unchanged.
+   * Optional local/preview Postgres URL. Cloudflare Worker requests use the request-scoped
+   * Hyperdrive binding from src/lib/runtime-context.ts instead of a process-global URL.
    */
-  databaseUrl: process.env.PREVIEW_DATABASE_URL || process.env.DATABASE_URL || '',
-  /** Which name supplied databaseUrl, so a refusal tells the operator what to change. */
-  databaseUrlVar: process.env.PREVIEW_DATABASE_URL ? 'PREVIEW_DATABASE_URL' : 'DATABASE_URL',
-  pgliteDir: process.env.PGLITE_DIR ?? (process.env.VERCEL ? 'memory://' : '.data/thirdeye'),
+  databaseUrl: process.env.PREVIEW_DATABASE_URL || process.env.STAGING_DATABASE_URL || process.env.DATABASE_URL || '',
+  databaseUrlVar: process.env.PREVIEW_DATABASE_URL ? 'PREVIEW_DATABASE_URL' : process.env.STAGING_DATABASE_URL ? 'STAGING_DATABASE_URL' : 'DATABASE_URL',
+  pgliteDir: process.env.PGLITE_DIR ?? (process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' ? 'memory://' : '.data/thirdeye'),
 
   sessionSecret: process.env.SESSION_SECRET || 'thirdeye-dev-session-secret',
   masterKey: process.env.MASTER_KEY || 'thirdeye-dev-master-key',
@@ -115,6 +112,33 @@ export const env = {
   githubRepo: process.env.GITHUB_REPO || 'hakuramasam/thirdeye-ai',
   githubRef: process.env.GITHUB_REPO_REF || 'main',
 }
+
+const runtimeSecretKeys: Record<string, string> = {
+  sessionSecret: 'SESSION_SECRET',
+  masterKey: 'MASTER_KEY',
+  cronSecret: 'CRON_SECRET',
+  agentWalletKey: 'AGENT_WALLET_PRIVATE_KEY',
+  githubToken: 'GITHUB_TOKEN',
+  telegramBotToken: 'TELEGRAM_BOT_TOKEN',
+}
+
+/** Runtime-aware view of config: Cloudflare bindings stay request-scoped and never mutate globals. */
+export const env = new Proxy(baseEnv, {
+  get(target, property, receiver) {
+    if (typeof property !== 'string') return Reflect.get(target, property, receiver)
+    if (property === 'providerKeys') {
+      const dynamic: Record<string, string> = {}
+      for (const [key, value] of Object.entries(runtimeBindings())) {
+        const match = /^PROV_([A-Z0-9]+)_API_KEY$/.exec(key)
+        if (match && typeof value === 'string' && value) dynamic[match[1].toLowerCase()] = value
+      }
+      return { ...target.providerKeys, ...dynamic }
+    }
+    const bindingName = runtimeSecretKeys[property]
+    const value = bindingName ? runtimeBinding(bindingName) : undefined
+    return value === undefined ? Reflect.get(target, property, receiver) : value
+  },
+})
 
 /**
  * Every wallet that is ours, in one place. Verification must accept a deposit to any of them,
@@ -245,12 +269,12 @@ export const secretProblems: SecretProblem[] = validateSecrets({
  */
 export const configProblems: SecretProblem[] = [
   ...secretProblems,
-  ...validateDatabase({
+  ...(process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' ? [] : validateDatabase({
     databaseUrl: env.databaseUrl,
     databaseUrlVar: env.databaseUrlVar,
     isServerless: env.isServerless,
     nodeEnv: env.nodeEnv,
-  }),
+  })),
 ]
 
 /** True when this process may serve requests: its secrets and its database configuration hold. */
