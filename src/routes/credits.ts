@@ -132,7 +132,7 @@ export async function recordPayment(args: {
     let row = inserted.rows[0]
     if (duplicate) {
       row = (await q(
-        `SELECT id, state FROM payments
+        `SELECT id, state, user_id FROM payments
           WHERE chain_id = $1 AND lower(tx_hash) = lower($2) AND lower(token) = lower($3) AND received_by = $4
           FOR UPDATE`,
         [t.chain_id, t.tx_hash, t.token, args.receivedAt]
@@ -143,7 +143,7 @@ export async function recordPayment(args: {
 
     // The initial confirming state and its audit event are atomic. A duplicate retry also repairs
     // a legacy missing event, without appending a duplicate event for every poll.
-    if (args.state === 'confirming' || args.status === 'pending_confirmations') {
+    if (row.user_id === args.userId && row.state === 'confirming' && (args.state === 'confirming' || args.status === 'pending_confirmations')) {
       await q(
         `INSERT INTO payment_events (id, payment_id, kind, detail)
          SELECT $1, $2, 'confirming', $3
