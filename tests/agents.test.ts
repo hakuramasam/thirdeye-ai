@@ -232,7 +232,7 @@ describe('Agents Module C Tests', () => {
       method: 'POST',
       headers: { authorization: 'Bearer test-cron-secret', 'content-type': 'application/json' },
       body: JSON.stringify({ agent_id: agent.id, input: 'staging-only job', pipeline_id: 'job-resolution' }),
-    })
+    }, { APP_ENV: 'production' })
     assert.equal(productionJobResolution.status, 403, 'job-resolution must not dispatch outside Cloudflare staging')
 
     // delete (soft) after the staging-only route has been checked against an active agent.
