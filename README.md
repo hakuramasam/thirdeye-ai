@@ -89,7 +89,7 @@ vercel --prod
 - All SQL is parameterized. Wallet addresses are normalized.
 - x402 payment credentials are server-side only and must be narrowly funded and capped.
 - MCP server headers are not backed by a dedicated encrypted credential vault yet; avoid long-lived secrets in those headers.
-- Agent repository writes are branch/PR-only, constrained by path/file/size/credential checks, and cannot merge. Money, key, schema, CI and agent-governance paths remain owner-managed.
+- Agent repository writes are branch/PR-only, constrained by path/file/size/credential checks, and cannot merge. Money, database schema, CI and agent-governance paths remain owner-managed; key-management implementation paths are not categorically denied by the current path allowlist and still require protected-branch review.
 
 ## Layout
 
