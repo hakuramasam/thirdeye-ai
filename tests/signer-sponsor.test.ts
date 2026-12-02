@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
-import { privySigner, sponsorAttempts, signerChainForId } from '../src/payments/signer.js'
+import { privySigner, sponsorAttempts, signerChainForId, signerRpcForId } from '../src/payments/signer.js'
 
 // A real P-256 key, because the signer refuses to build an authorization header without one.
 const TEST_KEY = (() => {
@@ -107,6 +107,17 @@ test('local signer chain resolution follows the payment chain ID, not Base by de
   assert.equal(bsc.rpcUrls.default.http[0], 'https://bsc-dataseed.binance.org')
   assert.equal(robinhood.id, 4663)
   assert.equal(robinhood.rpcUrls.default.http[0], 'https://rpc.mainnet.chain.robinhood.com')
+})
+
+test('local signer honors the configured Robinhood RPC override', () => {
+  assert.equal(
+    signerRpcForId(4663, { ROBINHOOD_RPC_URL: 'https://rpc.override.example' } as NodeJS.ProcessEnv),
+    'https://rpc.override.example'
+  )
+  assert.equal(
+    signerRpcForId(4663, {} as NodeJS.ProcessEnv),
+    'https://rpc.mainnet.chain.robinhood.com'
+  )
 })
 
 test('local signer refuses an unsupported chain instead of submitting on Base', () => {
