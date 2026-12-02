@@ -149,7 +149,7 @@ describe('Agents Module C Tests', () => {
     )
   })
 
-  it('(a0c) authenticated MCP requests fail closed on redirects', () => {
+  it('(a0c) authenticated MCP request init sets redirect:error', () => {
     const authenticated = mcpRequestInit(
       { auth: { provider: 'agentmail' } },
       { 'x-api-key': 'runtime-secret' }
