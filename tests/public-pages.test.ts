@@ -82,6 +82,13 @@ test('the whitepaper cites the onchain record rather than asserting a sale', asy
   }
 })
 
+test('the public changelog retains recent fixes and the Nov 9–11 history', () => {
+  for (const sha of ['d467dd3', '1d0bad9', '080777f', 'd5fb69a', '0dba6c6']) {
+    assert.ok(CHANGELOG.some((entry) => entry.sha === sha), `changelog must retain ${sha}`)
+  }
+  assert.ok(CHANGELOG.length >= 38, 'the public changelog must retain the full recent and historical window')
+})
+
 test('the docs name the real endpoints rather than a generic promise', async () => {
   await migrate()
   const body = await (await app().request('/docs/api')).text()
