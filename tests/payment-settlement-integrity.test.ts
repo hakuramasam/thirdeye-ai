@@ -631,6 +631,12 @@ describe('settlement integrity', () => {
     assert.equal(mismatched.destinationConflict, true)
     assert.equal(mismatched.reason, 'payment_intent_conflict')
     assert.equal((await one(`SELECT count(*)::int AS n FROM deposits WHERE tx_hash = $1`, [txHash])).n, 0)
+    const changedDestination = await creditPaymentDeposit(
+      payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
+      { toKeyId: wrongKeyId, intentId, receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
+    )
+    assert.equal(changedDestination.credited, false)
+    assert.equal(changedDestination.reason, 'payment_intent_destination_conflict')
     const intentBefore = await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])
     assert.equal(intentBefore.status, 'open', 'a mismatched retry cannot settle the original intent')
 
