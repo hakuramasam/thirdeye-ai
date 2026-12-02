@@ -9,7 +9,7 @@ import { z } from 'zod'
 const { migrate, query, one } = await import('../src/db/index.js')
 const { createSessionToken } = await import('../src/lib/session.js')
 const { isCronDue, parseCron } = await import('../src/agents/cron.js')
-const { createMcpTools, resolveMcpHeaders } = await import('../src/agents/mcp.js')
+const { createMcpTools, resolveMcpHeaders, mcpRequestInit } = await import('../src/agents/mcp.js')
 const { runAgent } = await import('../src/agents/runner.js')
 const { registerAgentsRoutes, registerCronRoute } = await import('../src/routes/agents.js')
 import type { AppEnv } from '../src/lib/types.js'
@@ -147,6 +147,16 @@ describe('Agents Module C Tests', () => {
       ),
       /Credential headers must come from the runtime secret reference/
     )
+  })
+
+  it('(a0c) authenticated MCP requests fail closed on redirects', () => {
+    const authenticated = mcpRequestInit(
+      { auth: { provider: 'agentmail' } },
+      { 'x-api-key': 'runtime-secret' }
+    )
+    assert.equal(authenticated?.redirect, 'error')
+    const unauthenticated = mcpRequestInit({}, { 'x-custom': 'value' })
+    assert.equal(unauthenticated?.redirect, undefined)
   })
 
   it('(a0b) rejects invalid MCP tool allowlist entries before connecting', async () => {
