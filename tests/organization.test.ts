@@ -211,3 +211,33 @@ test('every unit that writes workflow or chart files can actually reach them und
   const owners = units.filter((u) => u.owns_paths.some((p: string) => p === 'team/workflows' || p.startsWith('team/workflows/')))
   assert.equal(owners.length, 1, 'exactly one unit owns team/workflows')
 })
+
+
+const GITHUB_IDENTITIES = JSON.parse(readFileSync('team/github-identities.json', 'utf8'))
+
+test('every live agent has a unique least-privilege GitHub App identity', () => {
+  const identities = GITHUB_IDENTITIES.agents as any[]
+  assert.equal(GITHUB_IDENTITIES.status, 'proposed_not_provisioned')
+  assert.equal(identities.length, ROSTER.length)
+  assert.deepEqual(identities.map((x) => x.agent_id).sort(), [...ROSTER].sort())
+  assert.equal(new Set(identities.map((x) => x.app_slug)).size, ROSTER.length, 'each role needs its own App actor')
+  const qa = identities.find((x) => x.agent_id === 'tdt_qa')
+  const sentinel = identities.find((x) => x.agent_id === 'tdt_sentinel')
+  assert.notEqual(qa.app_slug, sentinel.app_slug)
+  assert.equal(qa.permission_profile, 'review-check')
+  assert.equal(sentinel.permission_profile, 'review-check')
+  for (const reviewer of [qa, sentinel]) {
+    const p = GITHUB_IDENTITIES.permission_profiles[reviewer.permission_profile]
+    assert.equal(p.contents, 'read', 'reviewers cannot modify source')
+    assert.equal(p.pull_requests, 'read', 'reviewers cannot submit GitHub approvals')
+    assert.equal(p.checks, 'write', 'reviewers may publish evidence checks')
+    assert.equal(p.administration, undefined)
+  }
+  for (const identity of identities) {
+    assert.ok(identity.guardrail && identity.guardrail.length > 20)
+    assert.notEqual(identity.permission_profile, 'admin')
+  }
+  assert.ok(GITHUB_IDENTITIES.invariants.some((x: string) => /exact full commit SHA/.test(x)))
+  assert.ok(GITHUB_IDENTITIES.invariants.some((x: string) => /Only a human repository owner/.test(x)))
+  assert.equal(GITHUB_IDENTITIES.provisioning.not_done_by_this_change, true)
+})
