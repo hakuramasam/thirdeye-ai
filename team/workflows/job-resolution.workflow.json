@@ -133,7 +133,7 @@
       ],
       "produces": "release",
       "gate": "Deployment id and sha matching HEAD, plus a health check on the deployed path. Needs the owner's approval.",
-      "example": "Merge to main, Cloudflare Worker production deployment READY, sha matching HEAD, healthz 200.",
+      "example": "Merge to main only after an explicitly approved production-runtime cutover; verify the actual configured production deployment, deployed SHA, and healthz 200.",
       "parallel_with": []
     },
     {
