@@ -49,7 +49,16 @@ export function resolveMcpHeaders(
   environment: Record<string, string | undefined> = process.env
 ): Record<string, string> | undefined {
   const headers: Record<string, string> = { ...(srv.headers ?? {}) }
-  if (!srv.auth) return Object.keys(headers).length ? headers : undefined
+  const credentialHeaders = new Set(['authorization', 'x-api-key'])
+  if (!srv.auth) {
+    if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
+      throw new Error('Credential headers must come from a runtime secret reference')
+    }
+    return Object.keys(headers).length ? headers : undefined
+  }
+  if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
+    throw new Error('Credential headers must come from a runtime secret reference')
+  }
 
   const policy = srv.auth.provider === 'agentmail'
     ? { host: 'mcp.agentmail.to', envName: 'AGENTMAIL_API_KEY', header: 'x-api-key', format: (value: string) => value }
@@ -64,7 +73,7 @@ export function resolveMcpHeaders(
   } catch {
     throw new Error(`MCP auth for '${srv.name}' requires a valid HTTPS URL`)
   }
-  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== policy.host || url.pathname !== '/mcp' || url.search || url.hash) {
+  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== policy.host || url.port !== '' || url.pathname !== '/mcp' || url.search || url.hash) {
     throw new Error(`MCP auth provider '${srv.auth.provider}' is restricted to https://${policy.host}/mcp`)
   }
   if (Object.keys(headers).some((name) => name.toLowerCase() === policy.header.toLowerCase())) {
@@ -94,6 +103,7 @@ export async function createMcpTools(
   const tools: OpenAiTool[] = []
   const errors: string[] = []
   const clients: { client: Client; serverName: string; toolName: string; url: string }[] = []
+  const connectedClients: Client[] = []
 
   await Promise.all(
     servers.map(async (srv) => {
@@ -113,9 +123,10 @@ export async function createMcpTools(
         const allowedTools = srv.allowedTools === undefined ? null : new Set(srv.allowedTools)
         const transport = new StreamableHTTPClientTransport(new URL(srv.url), {
           // Authenticated platform MCP calls must never forward credentials through a redirect.
-          requestInit: headers ? { headers, redirect: 'error' } : undefined,
+          requestInit: headers ? { headers, ...(srv.auth ? { redirect: 'error' as const } : {}) } : undefined,
         })
         await client.connect(transport)
+        connectedClients.push(client)
         const res = await client.listTools()
         for (const t of res.tools || []) {
           if (allowedTools && !allowedTools.has(t.name)) continue
@@ -154,7 +165,7 @@ export async function createMcpTools(
     },
     async close(): Promise<void> {
       await Promise.all(
-        [...new Set(clients.map((c) => c.client))].map((c) => c.close().catch(() => {}))
+        [...new Set(connectedClients)].map((c) => c.close().catch(() => {}))
       )
     },
   }
