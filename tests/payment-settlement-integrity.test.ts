@@ -574,7 +574,7 @@ describe('settlement integrity', () => {
       { toKeyId: 'key_wrong_destination', intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
     )
     assert.equal(result.reason, 'payment_requires_reconciliation')
-    assert.equal(result.reconciliation, false, 'reorged rows require reconciliation before any retry')
+    assert.equal(result.reconciliation, true, 'reorged rows require reconciliation before any retry')
     assert.equal(result.destinationConflict, false, 'intent mismatch must not mask the reorg state')
   })
 
