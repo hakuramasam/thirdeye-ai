@@ -17,7 +17,7 @@ function activeDatabaseUrl(): string {
 export type QueryResult = { rows: any[]; rowCount: number }
 
 let pglite: any = null
-let pgPool: any = null
+const pgPools = new Map<string, any>()
 
 async function getPglite(): Promise<any> {
   if (!pglite) {
@@ -29,12 +29,15 @@ async function getPglite(): Promise<any> {
 }
 
 async function getPool(): Promise<any> {
-  if (!pgPool) {
-    const pgMod: any = await import('pg')
-    const pg = pgMod.default ?? pgMod
-    pgPool = new pg.Pool({ connectionString: activeDatabaseUrl(), max: 5 })
-  }
-  return pgPool
+  const connectionString = activeDatabaseUrl()
+  if (!connectionString) throw new Error('Postgres pool requested without an active database URL')
+  const existing = pgPools.get(connectionString)
+  if (existing) return existing
+  const pgMod: any = await import('pg')
+  const pg = pgMod.default ?? pgMod
+  const pool = new pg.Pool({ connectionString, max: 5 })
+  pgPools.set(connectionString, pool)
+  return pool
 }
 
 export function dbMode(): 'postgres' | 'pglite' {
