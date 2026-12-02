@@ -163,7 +163,7 @@ export async function creditPaymentDeposit(
         credited: false, settled: false, state: payment.state,
         reconciliation: true,
         destinationConflict: false, scopeConflict: false, ownershipConflict: false,
-        reason: 'payment_requires_reconciliation', balance: 0,
+        reason: payment.state === 'needs_reconciliation' ? 'payment_requires_reconciliation' : 'payment_reorged_not_credited', balance: 0,
       }
     }
     if (opts.intentId !== undefined && (payment.intent_id ?? null) !== (opts.intentId ?? null)) {
