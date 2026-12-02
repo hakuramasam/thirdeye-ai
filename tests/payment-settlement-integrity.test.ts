@@ -145,7 +145,7 @@ describe('settlement integrity', () => {
   })
 
   it('a confirming duplicate repairs a missing audit event without duplicating it', async () => {
-    const txHash = '0x' + 'bc'.repeat(32)
+    const txHash = '0x' + 'bd'.repeat(32)
     const t = transfer({ tx_hash: txHash })
     const paymentId = 'pay_' + randomUUID().replace(/-/g, '').slice(0, 18)
     await query(
@@ -591,7 +591,7 @@ describe('settlement integrity', () => {
       payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
       { toKeyId: 'key_wrong_destination', intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
     )
-    assert.equal(result.reason, 'payment_requires_reconciliation')
+    assert.equal(result.reason, 'payment_reorged_not_credited')
     assert.equal(result.reconciliation, false, 'an unpaid reorg blocks retry but does not require human financial reconciliation')
     assert.equal(result.destinationConflict, false, 'intent mismatch must not mask the reorg state')
   })
