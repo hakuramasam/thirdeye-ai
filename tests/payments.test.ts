@@ -87,6 +87,29 @@ describe('Payments & Credits Module B Tests', () => {
       assert.equal(selected.token.toLowerCase(), '0x55d398326f99059ff775485246999027b3197955')
       assert.equal(selected.amount_usd_micros, 1_000_000)
     }
+
+    const subCent = await valueIncomingTransfer({
+      chain_id: 8453, tx_hash: '0x' + '2'.repeat(64),
+      token: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+      from: '0x' + '2'.repeat(40), to: '0x' + '3'.repeat(40),
+      raw_amount: '9999', decimals: 6, registered: true, block_number: 10,
+      confirmations: 12, required_confirmations: 10,
+    })
+    assert.equal(subCent.ok, false)
+    if (!subCent.ok) assert.equal(subCent.code, 'zero_amount', 'USDC below $0.01 is refused')
+
+    const native = await valueIncomingTransfer({
+      chain_id: 8453, tx_hash: '0x' + '3'.repeat(64),
+      token: '0x0000000000000000000000000000000000000000',
+      from: '0x' + '2'.repeat(40), to: '0x' + '3'.repeat(40),
+      raw_amount: '10000000000000000', decimals: 18, registered: true, block_number: 10,
+      confirmations: 12, required_confirmations: 10,
+    }, async (_token: any) => ({ priceUsd: 2000, liquidityUsd: 100000, policy: false } as any))
+    assert.equal(native.ok, true, 'native ETH uses the configured WETH market price')
+    if (native.ok) {
+      assert.equal(native.token, '0x0000000000000000000000000000000000000000')
+      assert.equal(native.amount_usd_micros, 18_000_000, 'the native-token haircut is applied')
+    }
   })
 
   it('a single null receipt stays retryable, while a canonical block mismatch confirms a reorg', async () => {
