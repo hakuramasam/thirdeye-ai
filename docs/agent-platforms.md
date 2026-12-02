@@ -112,11 +112,11 @@ Recommended role mapping:
 | AGENT-ENGINEER | Read inboxes/messages and create/update drafts; no send/delete/inbox administration | None |
 | PRODUCT | Read support threads and create draft responses; no send/delete | None |
 | DEVOPS | None | `search`, `docs`, `execute` only with a narrowly scoped account token for approved Workers/Pages/observability work |
-
-Cloudflare `execute` is DEVOPS-only and must be configured only for a task with explicit owner authorization; other roles should use read-only `search` and `docs`.
 | SENTINEL | None | Documentation/search by default; account inspection requires a separate read-only token |
 | QA | Read-only inbox/thread/message checks for test fixtures | Read-only checks through a separate read-only token |
 | Other roles | No connection unless their documented task requires it | No connection unless their documented task requires it |
+
+Cloudflare `execute` is DEVOPS-only and must be configured only for a task with explicit owner authorization; other roles should use read-only `search` and `docs`.
 
 Security requirements:
 
