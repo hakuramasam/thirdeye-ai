@@ -38,25 +38,36 @@ app.use(logger())
 app.use('*', async (c, next) => {
   const bindings = c.env as any
   if (bindings?.THIRDEYE_RUNTIME !== 'cloudflare-worker') return next()
-  const secretProblems = validateSecrets({
-    sessionSecret: bindings.SESSION_SECRET ?? process.env.SESSION_SECRET,
-    masterKey: bindings.MASTER_KEY ?? process.env.MASTER_KEY,
-    nodeEnv: bindings.NODE_ENV ?? 'production',
-  })
-  if (secretProblems.length) {
-    return c.json({ error: { message: 'Cloudflare signing secrets are missing or invalid', type: 'configuration', code: 503, missing: secretProblems.map((p) => p.name) } }, 503)
-  }
+
+  // Liveness must remain independent of database, secrets and schema health.
+  const pathname = new URL(c.req.url).pathname
+  if (pathname === '/api/livez') return next()
+
   const database = resolveWorkerDatabaseBinding(bindings.APP_ENV, bindings)
   if (!database) {
-    return c.json({ error: { message: 'Cloudflare database binding does not match APP_ENV; refusing cross-environment or legacy fallback', type: 'configuration', code: 503 } }, 503)
+    return c.json({ error: { message: 'Cloudflare database binding is unavailable for this environment', type: 'configuration', code: 503 } }, 503)
   }
+
   return withDatabaseUrl(database.connectionString, async () => {
+    // Readiness performs its own bounded DB probe; do not block it on schema validation.
+    if (pathname === '/api/healthz') return next()
+
+    const secretProblems = validateSecrets({
+      sessionSecret: bindings.SESSION_SECRET ?? process.env.SESSION_SECRET,
+      masterKey: bindings.MASTER_KEY ?? process.env.MASTER_KEY,
+      nodeEnv: bindings.NODE_ENV ?? 'production',
+    })
+    if (secretProblems.length) {
+      return c.json({ error: { message: 'Cloudflare signing secrets are missing or invalid', type: 'configuration', code: 503, missing: secretProblems.map((p) => p.name) } }, 503)
+    }
+
     try {
       await assertSchemaReady()
     } catch (error: any) {
+      console.error('[thirdeye] Cloudflare schema readiness failed:', error)
       return c.json({
         error: {
-          message: String(error?.message ?? error).slice(0, 500),
+          message: 'Cloudflare database schema is not ready',
           type: 'configuration',
           code: 503,
         },
