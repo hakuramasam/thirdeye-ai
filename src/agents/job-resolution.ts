@@ -437,9 +437,22 @@ export async function dispatchJob(
       throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" is already claimed; do not dispatch it twice`)
     }
     if (frontier.row?.status === 'failed') {
-      return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
-    }
-    if (frontier.row) {
+      // An explicit retry of the same idempotent job reuses its durable correlation and spend
+      // envelope. Retry is bounded by the task attempt ceiling; exhausted work remains failed.
+      const retried = await one(
+        `UPDATE agent_tasks
+            SET status = 'blocked', owner_agent_id = NULL, error = NULL,
+                heartbeat_at = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE id = $1 AND status = 'failed' AND attempt < 3
+          RETURNING *`,
+        [frontier.row.id]
+      ) as AgentTaskRow | null
+      if (!retried) {
+        return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
+      }
+      cursor = retried
+      existingRows = existingRows.map((row) => row.id === retried.id ? retried : row)
+    } else if (frontier.row) {
       cursor = frontier.row
     } else {
       const prior = existingRows[existingRows.length - 1]
