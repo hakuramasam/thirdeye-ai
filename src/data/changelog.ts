@@ -1,5 +1,7 @@
 // Generated from the real commit history of the public repository.
-// Regenerate with: git log --pretty=%H|%ad|%s --date=short | head -48
+// Curated 42-entry public-facing history. Refresh candidates with:
+// git log -n 42 --date=short --pretty=format:'%H|%ad|%s'
+// Then apply the public-facing filter; this array is not a blind copy of raw git log output.
 // Kept as data rather than read at runtime because the serverless runtime has no git.
 
 export type ChangelogEntry = { sha: string; date: string; summary: string }
