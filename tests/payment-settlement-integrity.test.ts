@@ -555,6 +555,29 @@ describe('settlement integrity', () => {
     assert.equal(deposits.n, 0)
   })
 
+  it('reorg reconciliation takes precedence over a mismatched intent retry', async () => {
+    const intentId = 'pin_' + randomUUID().slice(0, 8)
+    await query(
+      `INSERT INTO payment_intents (id, user_id, api_key_id, purpose, expected_usd_micros, expires_at)
+       VALUES ($1,$2,$3,'api_credits',5000000,now() + interval '30 minutes')`,
+      [intentId, owner.id, keyId]
+    )
+    const txHash = '0x' + 'b9'.repeat(32)
+    const payment = await recordPayment({
+      intent: { id: intentId }, userId: owner.id, transfer: transfer({ tx_hash: txHash }),
+      receivedAt: VAULT, usdMicros: 5_000_000, status: 'recorded', refusalCode: null,
+      state: 'confirmed', confirmations: 12, observedBlock: 100,
+    })
+    await markReorged(CHAIN, txHash, { token: TOKEN, received_by: VAULT })
+    const result = await creditPaymentDeposit(
+      payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
+      { toKeyId: 'key_wrong_destination', intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
+    )
+    assert.equal(result.reason, 'payment_requires_reconciliation')
+    assert.equal(result.reconciliation, false, 'reorged rows require reconciliation before any retry')
+    assert.equal(result.destinationConflict, false, 'intent mismatch must not mask the reorg state')
+  })
+
   it('atomic payment settlement refuses an existing deposit credited to a different destination', async () => {
     const txHash = '0x' + 'b3'.repeat(32)
     const payment = await claim({ tx_hash: txHash })
