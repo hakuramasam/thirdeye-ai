@@ -462,6 +462,9 @@ export async function dispatchJob(
   const rows: AgentTaskRow[] = existingRows.slice(0, stages.length)
 
   for (;;) {
+    if (deps.deadlineMs && Date.now() >= deps.deadlineMs) {
+      return { correlationId: input.correlationId, stages, rows, completed: false }
+    }
     if (stages.length > STAGES.length) {
       throw new StageOrderError('walk_runaway', `job ${input.correlationId} walked more than ${STAGES.length} stages`)
     }
@@ -519,11 +522,11 @@ export async function dispatchJob(
  * dispatcher used by the authenticated job workflow. It is deliberately not enabled in production.
  * Each correlation is selected once per tick; task claims remain the final concurrency guard.
  */
-export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
+export async function dispatchQueuedJobs(limit = 5, deadlineMs = Date.now() + 45_000): Promise<Array<{ correlationId: string; status: string; error?: string }>> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
   await recoverExpiredTasks(3, JOB_RESOLUTION_PIPELINE_ID)
   const pending = await query(
-    `SELECT correlation_id, title, stage_id
+    `SELECT correlation_id, title, stage_id, user_context
        FROM agent_tasks
       WHERE pipeline_id = $1 AND status IN ('queued','blocked') AND stage_id <> 'release'
       ORDER BY created_at, id LIMIT $2`,
@@ -532,6 +535,7 @@ export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlation
   const seen = new Set<string>()
   const outcomes: Array<{ correlationId: string; status: string; error?: string }> = []
   for (const task of pending.rows as Array<{ correlation_id: string; title: string; stage_id: string; user_context: string | null }>) {
+    if (Date.now() >= deadlineMs) break
     const correlationId = String(task.correlation_id)
     if (seen.has(correlationId)) continue
     seen.add(correlationId)
@@ -552,7 +556,7 @@ export async function dispatchQueuedJobs(limit = 5): Promise<Array<{ correlation
       const result = await dispatchJob(
         { correlationId, title: String(task.title ?? correlationId), instruction: task.user_context ?? undefined },
         user,
-        { allowWrite: false, disableX402: true }
+        { allowWrite: false, disableX402: true, deadlineMs }
       )
       outcomes.push({ correlationId, status: result.completed ? 'completed' : 'stopped_at_gate' })
     } catch (error: any) {
