@@ -670,6 +670,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_tasks_correlation ON agent_tasks(correlatio
 ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS user_context text;
 ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
 ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_token text;
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
 UPDATE agent_tasks
    SET heartbeat_at = COALESCE(updated_at, started_at, created_at),
