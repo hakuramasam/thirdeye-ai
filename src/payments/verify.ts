@@ -265,7 +265,7 @@ export async function verifyDeposit({
     if (!tokenConfig?.oracle || !parsed.raw_amount) return parsed
 
     // Oracle-priced deposit token: quote, guard, then credit with a haircut.
-    const quote = await priceProvider(tokenConfig)
+    const quote = await getTokenPriceUsd(tokenConfig)
     if (!quote) {
       return {
         ok: false,
@@ -528,7 +528,7 @@ export async function valueIncomingTransfer(
     return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
   }
   try {
-    const quote = await getTokenPriceUsd(tokenConfig)
+    const quote = await priceProvider(tokenConfig)
     if (!quote) return { ok: false, code: 'price_unavailable', message: `No live price for ${tokenConfig.symbol}. This deposit cannot be valued right now.` }
     const floor = Number(tokenConfig.oracle.minLiquidityUsd ?? 0)
     if (!quote.policy && quote.liquidityUsd < floor) {
