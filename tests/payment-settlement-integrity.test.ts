@@ -550,7 +550,7 @@ describe('settlement integrity', () => {
     assert.equal(result.credited, false)
     assert.equal(result.settled, false)
     assert.equal(result.state, 'reorged')
-    assert.equal(result.reason, 'payment_requires_reconciliation')
+    assert.equal(result.reason, 'payment_reorged_not_credited')
     const deposits = await one(`SELECT count(*)::int AS n FROM deposits WHERE tx_hash = $1`, [txHash])
     assert.equal(deposits.n, 0)
   })
@@ -574,7 +574,7 @@ describe('settlement integrity', () => {
       { toKeyId: 'key_wrong_destination', intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
     )
     assert.equal(result.reason, 'payment_requires_reconciliation')
-    assert.equal(result.reconciliation, true, 'reorged rows require reconciliation before any retry')
+    assert.equal(result.reconciliation, false, 'an unpaid reorg blocks retry but does not require human financial reconciliation')
     assert.equal(result.destinationConflict, false, 'intent mismatch must not mask the reorg state')
   })
 
