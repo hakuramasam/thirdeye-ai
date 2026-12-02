@@ -61,7 +61,7 @@ due agents). Any Node host works too (`npm start` serves both).
 1. **Auth** — `Authorization: Bearer sk-thirdeye-…` → SHA-256 hash lookup in `api_keys`; revoked/missing → 401.
 2. **Rate limit** — fixed-window RPM/TPM per key (`ratelimit_counters`); exceeded → 429 + `Retry-After`.
 3. **Model resolution** — `models_catalog` row for the requested model; disabled/unknown → 404/400.
-4. **Key routing** — BYOK key for the provider if the user has one (→ charged 2% metering only), else platform key; none available → 402 with actionable message.
+4. **Key routing** — BYOK key for the provider if the user has one (→ charged 2% metering only), else platform key; none available → 503 with a `configuration` error.
 5. **Balance gate** — brokered calls require ≥ $0.01 prepaid credit.
 6. **Upstream call** — OpenAI-format request translated per provider (Anthropic converted in both directions); `stream: true` passes SSE through unchanged.
 7. **Metering & charge** — actual token usage recorded (`usage_events`), cost computed with margin, atomically debited from the ledger.
