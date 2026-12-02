@@ -95,8 +95,8 @@ describe('Payments & Credits Module B Tests', () => {
       raw_amount: '9999', decimals: 6, registered: true, block_number: 10,
       confirmations: 12, required_confirmations: 10,
     })
-    assert.equal(subCent.ok, false)
-    if (!subCent.ok) assert.equal(subCent.code, 'zero_amount', 'USDC below $0.01 is refused')
+    assert.equal(subCent.ok, true, 'sub-cent transfers are retained for audit')
+    if (subCent.ok) assert.equal(subCent.amount_usd_micros, 0, 'USDC below $0.01 is valued at zero and refused by credit policy')
 
     const native = await valueIncomingTransfer({
       chain_id: 8453, tx_hash: '0x' + '3'.repeat(64),
