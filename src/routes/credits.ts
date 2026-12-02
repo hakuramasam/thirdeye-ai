@@ -1,16 +1,16 @@
 import type { SessionApp } from '../lib/session.js'
 import { requireUser } from '../lib/session.js'
 import { env, depositAddress, platformReceivers } from '../lib/env.js'
-import { query } from '../db/index.js'
+import { query, tx } from '../db/index.js'
 import { getBalanceMicros, creditPaymentDeposit } from '../lib/billing.js'
 import { one } from '../db/index.js'
 import { decideCredit } from '../lib/creditPolicy.js'
 import { CHAINS, isPolicyPricedToken, platformTokenUsdMicros } from '../payments/chains.js'
-import { verifyDeposit } from '../payments/verify.js'
+import { valueIncomingTransfer } from '../payments/verify.js'
 import { findIncomingTransfer, checkSenderOwnership } from '../payments/verify.js'
 import { prepareAutoConvert, autoConvertPolicyFromEnv } from '../payments/autoConvert.js'
 import { decideSettlement, type FinalityVerdict } from '../payments/finality.js'
-import { markReorged, paymentStateFor, logPaymentEvent } from '../payments/settle.js'
+import { markReorged, paymentStateFor } from '../payments/settle.js'
 import { randomBytes } from 'node:crypto'
 import type { IncomingTransfer } from '../payments/verify.js'
 
@@ -33,49 +33,53 @@ async function creditVerified(
   userId: string,
   usdMicros: number,
   args: { chain: string; txHash: string; token: string },
-  intentId: string | null | undefined,
+  requestedIntentId: string | null | undefined,
   paymentId: string,
   finality: FinalityVerdict,
   receivedBy: string
 ) {
+  // The payment row is the durable source of truth. A retry cannot redirect an already-claimed
+  // transfer by supplying a different intent id; a missing request intent reuses the stored one.
+  const payment = await one('SELECT intent_id FROM payments WHERE id = $1 AND user_id = $2', [paymentId, userId])
+  if (!payment) {
+    return { credited: false, settled: false, destinationConflict: false, scopeConflict: false, ownershipConflict: false, reason: 'payment_not_found', reconciliation: false, to: 'account' as const, deposit: null }
+  }
+  const storedIntentId = payment.intent_id ?? null
+  if (requestedIntentId && requestedIntentId !== storedIntentId) {
+    return { credited: false, settled: false, destinationConflict: true, scopeConflict: false, ownershipConflict: false, reason: 'payment_intent_conflict', reconciliation: false, to: 'account' as const, deposit: null }
+  }
+
   const settle = (toKeyId: string | null = null) =>
     creditPaymentDeposit(paymentId, userId, usdMicros, args, {
       toKeyId,
+      intentId: storedIntentId,
       receivedBy,
       confirmations: finality.confirmations,
       requiredConfirmations: finality.required,
     })
 
-  if (intentId) {
-    const it = await one('SELECT api_key_id FROM payment_intents WHERE id = $1 AND user_id = $2', [intentId, userId])
-    if (it?.api_key_id) {
+  if (storedIntentId) {
+    const it = await one('SELECT api_key_id FROM payment_intents WHERE id = $1 AND user_id = $2', [storedIntentId, userId])
+    if (!it) {
+      return { credited: false, settled: false, destinationConflict: true, scopeConflict: false, ownershipConflict: false, reason: 'payment_intent_missing', reconciliation: false, to: 'account' as const, deposit: null }
+    }
+    if (it.api_key_id) {
       const dep = await settle(it.api_key_id)
       return {
-        credited: dep.credited,
-        settled: dep.settled,
-        destinationConflict: dep.destinationConflict,
-        scopeConflict: dep.scopeConflict,
-        ownershipConflict: dep.ownershipConflict,
-        reconciliation: dep.reconciliation,
-        reason: dep.reason,
-        to: 'key' as const,
-        api_key_id: it.api_key_id,
-        key_credit_usd_micros: dep.keyCredit ?? null,
-        deposit: dep,
+        credited: dep.credited, settled: dep.settled,
+        destinationConflict: dep.destinationConflict, scopeConflict: dep.scopeConflict,
+        ownershipConflict: dep.ownershipConflict, reconciliation: dep.reconciliation,
+        reason: dep.reason, to: 'key' as const, api_key_id: it.api_key_id,
+        key_credit_usd_micros: dep.keyCredit ?? null, deposit: dep,
       }
     }
   }
   const dep = await settle(null)
   return {
-    credited: dep.credited,
-    settled: dep.settled,
-    destinationConflict: dep.destinationConflict,
-    scopeConflict: dep.scopeConflict,
-    ownershipConflict: dep.ownershipConflict,
-    reconciliation: dep.reconciliation,
-    reason: dep.reason,
-    to: 'account' as const,
-    deposit: dep,
+    credited: dep.credited, settled: dep.settled,
+    destinationConflict: dep.destinationConflict, scopeConflict: dep.scopeConflict,
+    ownershipConflict: dep.ownershipConflict, reconciliation: dep.reconciliation,
+    reason: dep.reason, to: 'account' as const, deposit: dep,
   }
 }
 
@@ -104,51 +108,59 @@ export async function recordPayment(args: {
   refusalCode: string | null
   priceUsd?: number | null
   pool?: string | null
-  /** Settlement state and the confirmation evidence behind it. */
   state?: string
   confirmations?: number
   observedBlock?: number | null
 }): Promise<{ paymentId: string; duplicate: boolean; state: string | null }> {
   const t = args.transfer
   const id = 'pay_' + randomBytes(9).toString('hex')
-  const inserted = (
-    await query(
+  return tx(async (q) => {
+    const inserted = await q(
       `INSERT INTO payments (id, intent_id, user_id, chain_id, token, tx_hash, received_by, sender,
                              raw_amount, decimals, usd_value_micros, price_usd, pool, purpose, memo, status, refusal_code,
                              state, confirmations, observed_block)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        ON CONFLICT (chain_id, tx_hash, token, received_by) DO NOTHING
-       RETURNING id`,
+       RETURNING id, state`,
       [id, args.intent?.id ?? null, args.userId, t.chain_id, t.token, t.tx_hash ?? null, args.receivedAt,
        t.from, t.raw_amount, t.decimals, args.usdMicros, args.priceUsd ?? null, args.pool ?? null,
        args.intent?.purpose ?? null, args.intent?.memo ?? null, args.status, args.refusalCode,
        args.state ?? (args.status === 'recorded' ? 'confirmed' : 'detected'),
        args.confirmations ?? null, args.observedBlock ?? t.block_number ?? null]
     )
-  ).rows
+    const duplicate = inserted.rows.length === 0
+    let row = inserted.rows[0]
+    if (duplicate) {
+      row = (await q(
+        `SELECT id, state FROM payments
+          WHERE chain_id = $1 AND lower(tx_hash) = lower($2) AND lower(token) = lower($3) AND received_by = $4
+          FOR UPDATE`,
+        [t.chain_id, t.tx_hash, t.token, args.receivedAt]
+      )).rows[0]
+    }
+    if (!row?.id) throw new Error('Payment record could not be read after insert')
+    const paymentId = String(row.id)
 
-  const duplicate = inserted.length === 0
-  // On a conflict, return the id of the row that already exists. Returning the freshly generated
-  // id matched no row, so every later `UPDATE payments ... WHERE id = $1` silently changed
-  // nothing: the payment stayed in 'confirming' and the credit gate reopened on each retry.
-  let paymentId = inserted[0]?.id ?? id
-  if (duplicate) {
-    const existing = await query(
-      `SELECT id FROM payments
-        WHERE chain_id = $1 AND lower(tx_hash) = lower($2) AND lower(token) = lower($3) AND received_by = $4
-        LIMIT 1`,
-      [t.chain_id, t.tx_hash, t.token, args.receivedAt]
-    )
-    paymentId = existing.rows[0]?.id ?? id
-  }
-
-  if (!duplicate && args.intent?.id && args.status === 'recorded') {
-    await query(`UPDATE payment_intents SET status = 'paid' WHERE id = $1 AND user_id = $2 AND status = 'open'`, [
-      args.intent.id,
-      args.userId,
-    ])
-  }
-  return { paymentId, duplicate, state: args.state ?? null }
+    // The initial confirming state and its audit event are atomic. A duplicate retry also repairs
+    // a legacy missing event, without appending a duplicate event for every poll.
+    if (args.state === 'confirming' || args.status === 'pending_confirmations') {
+      await q(
+        `INSERT INTO payment_events (id, payment_id, kind, detail)
+         SELECT $1, $2, 'confirming', $3
+          WHERE NOT EXISTS (SELECT 1 FROM payment_events WHERE payment_id = $2 AND kind = 'confirming')`,
+        [
+          'pev_' + randomBytes(9).toString('hex'),
+          paymentId,
+          JSON.stringify({
+            confirmations: args.confirmations ?? null,
+            required: t.required_confirmations ?? null,
+            observed_block: args.observedBlock ?? t.block_number ?? null,
+          }),
+        ]
+      )
+    }
+    return { paymentId, duplicate, state: row.state ?? args.state ?? null }
+  })
 }
 
 export function registerCreditsRoutes(app: SessionApp): void {
