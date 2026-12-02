@@ -40,7 +40,7 @@ npm run dev                  # API on :8787
 npm run dev:web              # dashboard on :5173 (proxies /api)
 ```
 
-The example `.env` explicitly selects local PGlite (`APP_ENV=local`, `PGLITE_MODE=1`), file-backed at `.data/thirdeye` and seeded with demo data. Without a Postgres URL or that explicit local/test opt-in, startup refuses rather than silently using an ephemeral database. Never set `PGLITE_MODE=1` in staging or production.
+The example `.env` explicitly selects local PGlite (`APP_ENV=local`, `PGLITE_MODE=1`), file-backed at `.data/thirdeye` and seeded with demo data. Without a Postgres URL or that explicit local/test opt-in, normal API traffic fails closed with HTTP 503 rather than silently using an ephemeral database; liveness/readiness probes may still respond to report process status. Never set `PGLITE_MODE=1` in staging or production.
 
 Try the API:
 
@@ -68,7 +68,7 @@ resp = client.chat.completions.create(model="gpt-4o-mini",
 Two drivers, same SQL (`src/db/index.ts`):
 
 - `DATABASE_URL` set → hosted Postgres (Neon / Supabase / RDS). **Use this in staging and production.**
-- unset → embedded PGlite only when `APP_ENV=local` or `APP_ENV=test` and `PGLITE_MODE=1`; every other runtime refuses to boot.
+- unset → embedded PGlite only when `APP_ENV=local` or `APP_ENV=test` and `PGLITE_MODE=1`; every other runtime refuses normal API traffic with HTTP 503 (liveness/readiness probes may still report process status).
 
 Schema is applied automatically at boot (`src/db/schema.sql`).
 
