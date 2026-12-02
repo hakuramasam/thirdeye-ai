@@ -136,12 +136,23 @@ export function parseEip1193ChainId(value: unknown): number {
  */
 export function extractSiweChainId(raw: string): number | null {
   const lines = normalizeSiweText(raw).split('\n')
-  const versions = lines.map((line, index) => /^Version: 1$/.test(line) ? index : -1).filter((index) => index >= 0)
-  const chains = lines.map((line, index) => /^Chain ID: ([0-9]+)$/.test(line) ? index : -1).filter((index) => index >= 0)
-  const nonces = lines.map((line, index) => /^Nonce: [A-Za-z0-9_-]+$/.test(line) ? index : -1).filter((index) => index >= 0)
-  if (versions.length !== 1 || chains.length !== 1 || nonces.length !== 1) return null
-  if (!(versions[0] < chains[0] && chains[0] < nonces[0])) return null
-  const match = lines[chains[0]].match(/^Chain ID: ([0-9]+)$/)
+  const nonceIndices = lines.map((line, index) => /^Nonce: [A-Za-z0-9_-]+$/.test(line) ? index : -1).filter((index) => index >= 0)
+  if (nonceIndices.length !== 1) return null
+  const nonceIndex = nonceIndices[0]
+  // EIP-4361 permits the URI/Version fields to be omitted by the mobile compatibility path.
+  // The field block still starts after the final blank separator before Nonce; statement text
+  // (including a forged "Chain ID:" line) is therefore never interpreted as a field.
+  let separatorIndex = -1
+  for (let index = 0; index < nonceIndex; index += 1) {
+    if (lines[index] === '') separatorIndex = index
+  }
+  if (separatorIndex < 0) return null
+  const fields = lines.slice(separatorIndex + 1, nonceIndex + 1)
+  const chains = fields.map((line, index) => /^Chain ID: ([0-9]+)$/.test(line) ? index : -1).filter((index) => index >= 0)
+  const versions = fields.map((line, index) => /^Version: 1$/.test(line) ? index : -1).filter((index) => index >= 0)
+  if (chains.length !== 1 || versions.length > 1) return null
+  if (versions.length === 1 && versions[0] >= chains[0]) return null
+  const match = fields[chains[0]].match(/^Chain ID: ([0-9]+)$/)
   if (!match) return null
   const value = Number(match[1])
   return Number.isSafeInteger(value) && value > 0 ? value : null
