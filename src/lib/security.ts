@@ -52,7 +52,8 @@ export type SiweDecision = { ok: boolean; reason?: string; lenient: boolean }
  * runs at `memory://`. Every request then reads an empty database and every write is discarded on
  * the next cold start, answering 200 the whole time, with nothing in the logs to say so. A local
  * check-out may run that way on purpose (the file-backed dev database and the test suite both do),
- * so the refusal is scoped to a deployment: serverless, or NODE_ENV=production.
+ * so the refusal is scoped to an explicitly classified local/test runtime. PGLite is never enabled
+ * by NODE_ENV defaults or by a flag alone; APP_ENV must be exactly local or test.
  *
  * The check names the variable and never the value, like the secret rules beside it.
  */
