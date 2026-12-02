@@ -28,6 +28,8 @@ All six steps run in one database transaction. If the reorg transition obtains t
 
 ## Missing receipt and reorg evidence
 
+Stablecoin deposits below $0.01 are retained as zero-valued refused payment rows for audit; they are not credited and are not silently discarded. An unpaid `reorged` payment blocks settlement but does not require human financial reconciliation; only a previously credited payment marked `needs_reconciliation` does.
+
 A single RPC response returning a null transaction receipt is `receipt_unavailable`, not proof of a reorg. The request is retryable and does not mutate payment state. `reorg_confirmed` is returned only when the transaction still reports a prior inclusion block and an independent canonical block lookup at that height reports a different block hash. A missing transaction or a pending transaction remains retryable; failure to obtain the independent evidence never marks a reorg.
 
 No ledger reversal is performed automatically. A credited-then-reorged payment must be flagged for human reconciliation under the existing financial authorization boundary.
