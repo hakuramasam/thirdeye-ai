@@ -43,6 +43,8 @@ export type ChainConfig = {
    */
   settlement: { symbol: string; address: string; decimals: number }
   tokens: TokenConfig[]
+  /** Native coin is valued using its wrapped-token market as a conservative price proxy. */
+  nativeToken?: TokenConfig
 }
 
 export const CHAINS: ChainConfig[] = [
@@ -53,6 +55,7 @@ export const CHAINS: ChainConfig[] = [
     rpc: 'https://mainnet.base.org',
     gtNetwork: 'base',
     settlement: { symbol: 'USDC', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 },
+    nativeToken: { symbol: 'ETH', address: '0x4200000000000000000000000000000000000006', decimals: 18, stable: false, oracle: { provider: 'geckoterminal', network: 'base', minLiquidityUsd: 5000, maxDepositUsd: 25, haircutBps: 1000 } },
     tokens: [
       {
         symbol: 'USDC',
@@ -115,6 +118,7 @@ export const CHAINS: ChainConfig[] = [
     rpc: 'https://bsc-dataseed.binance.org',
     gtNetwork: 'bsc',
     settlement: { symbol: 'USDT', address: '0x55d398326f99059fF775485246999027B3197955', decimals: 18 },
+    nativeToken: { symbol: 'BNB', address: '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', decimals: 18, stable: false, oracle: { provider: 'geckoterminal', network: 'bsc', minLiquidityUsd: 5000, maxDepositUsd: 25, haircutBps: 1000 } },
     tokens: [
       {
         symbol: 'USDT',
