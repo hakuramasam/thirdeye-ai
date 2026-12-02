@@ -120,13 +120,13 @@ OpenAI-compatible inference API.
   - `GET /api/auth/nonce` → `{ nonce }` (random 32-hex, stored in auth_nonces, 10 min TTL — delete on use)
   - `POST /api/auth/verify` `{ message, signature }` — parse+verify SIWE (siwe package): signature valid, nonce match+delete, issued recently. Upsert user by wallet (lowercase), set session cookie via `createSessionToken`+`setSessionCookie`. → `{ user }`. If `env.platformReceiverAddress` empty → don't block.
   - `POST /api/auth/logout` → clear cookie
-  - `GET /api/me` (attachUser) → `{ user | null, mode }` where mode = `dbMode()` ('postgres' = LIVE, 'pglite' = DEMO)
+  - `GET /api/me` (attachUser) → `{ user | null, mode }` where mode = `dbMode()` ('postgres' = LIVE, 'pglite' = DEMO; PGlite requires explicit APP_ENV=local/test and PGLITE_MODE=1)
   - `GET /api/healthz` (no auth) → `{ ok: true, mode: dbMode(), time }`
 - Frontend `web/` (Vite+React, single-page tabs, dark professional design, pure CSS — no UI libs):
   - **Wallet connect**: EIP-6963 multi-wallet discovery (`eip6963:announceProvider` event) + fallback `window.ethereum`. Show detected wallets (MetaMask, Rainbow, OKX, Bitget…) with names/icons via `eip6963` `icon` data URI. After connect → SIWE sign (build message with `createSiweMessage`-style helper or siwe package client-side) using the nonce endpoint → POST verify → session.
   - viem only (no wagmi/RainbowKit — they need a WalletConnect projectId; EIP-6963 covers injected wallets without it).
   - **Tabs** (only when signed in): Overview (balance, 14-day usage bar chart hand-rolled SVG, recent ledger), API Keys (list/create/revoke; show secret once; per-key RPM/TPM inputs), BYOK (add/remove provider key per provider name — free text provider name + key, stored encrypted), Credits (receiver address + copy button, chains/tokens table, submit `{chain, tx_hash}` form → balance), Agents (list/create/edit/delete + "Run now" showing output), Models (catalog with prices), Docs (curl quickstart).
-  - Demo mode badge when `/api/me` mode is 'pglite' (banner: "Demo mode — data resets; connect Postgres via DATABASE_URL").
+  - Demo mode badge when `/api/me` mode is 'pglite' (banner: "Demo mode — data resets; connect Postgres via DATABASE_URL"). PGlite is never an implicit deployment fallback.
   - `web/src/main.tsx` etc. — full replacement of the stub. Must build (`npm run build:web`) cleanly.
 - `src/routes/keys.ts` — `registerKeysRoutes(app)` (requireUser), dashboard API:
   - `GET /api/keys` — list keys (prefix, name, rpm, tpm, created, revoked) 
