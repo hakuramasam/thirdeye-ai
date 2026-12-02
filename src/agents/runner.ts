@@ -438,11 +438,11 @@ async function runAgentInner(
         'agent.id': agent.id,
         'agent.name': agent.name,
         'agent.model': agent.model,
-        'agent.status': status,
+        'agent.status': finalStatus,
         'agent.tool_calls': toolCalls,
         'agent.spend_usd_micros': spend,
         'run.id': runId,
-        ...(error ? { 'agent.error': error.slice(0, 300) } : {}),
+        ...(finalError ? { 'agent.error': finalError.slice(0, 300) } : {}),
       },
     })
     await Promise.race([spanExport, new Promise((resolve) => setTimeout(resolve, 1200))])
@@ -539,6 +539,14 @@ async function runAgentInner(
           ? computeCostMicros(modelRow, res.prompt_tokens, res.completion_tokens, env.platformMarginPct, byok)
           : 0
       if (cost > 0) {
+        // Refuse before charging: checking the shared envelope after payForStep would allow
+        // one model response to overshoot the job-wide cap by its entire cost.
+        if (
+          spend + cost > Number(agent.budget_usd_micros) ||
+          (deps.spendTracker && deps.spendTracker.spentUsdMicros + cost > deps.spendTracker.limitUsdMicros)
+        ) {
+          return await finish('error', null, toolCalls, spend, 'Budget exceeded')
+        }
         // The agent's own pot pays first, the owner's ledger covers the rest. A step that
         // neither can settle in full is refused rather than half-charged.
         const paid = await payForStep({
@@ -553,11 +561,10 @@ async function runAgentInner(
         }
         spend += cost
         if (deps.spendTracker) deps.spendTracker.spentUsdMicros += cost
-        await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
+        // Update crash-path counters before the fallible checkpoint write. If Postgres fails,
+        // runAgent's outer catch must still record the provider cost already incurred.
         progress.spendUsdMicros = spend
-        if (spend > budget || (deps.spendTracker && deps.spendTracker.spentUsdMicros > deps.spendTracker.limitUsdMicros)) {
-          return await finish('error', null, toolCalls, spend, 'Budget exceeded')
-        }
+        await query(`UPDATE agent_runs SET spend_usd_micros = $1 WHERE id = $2`, [spend, runId])
       }
 
       if (res.tool_calls && res.tool_calls.length > 0) {
