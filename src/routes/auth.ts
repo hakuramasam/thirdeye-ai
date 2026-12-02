@@ -7,6 +7,7 @@ import {
   normalizeSiweText,
   extractSiweDomain,
   normalizeHost,
+  extractSiweChainId,
 } from '../lib/security.js'
 import { query, one, dbMode } from '../db/index.js'
 import { env, newId, sha256 } from '../lib/env.js'
@@ -197,8 +198,8 @@ export function registerAuthRoutes(app: Hono<AppEnv>): void {
       // was refused in production with a message that told the user nothing.
       const addr = normalized.match(/0x[a-fA-F0-9]{40}/)?.[0]
       const nonce = normalized.match(/Nonce:\s*([A-Za-z0-9_-]+)/i)?.[1]
-      const chainId = Number(normalized.match(/^Chain ID:\s*(\d+)\s*$/im)?.[1])
-      if (!addr || !nonce) {
+      const chainId = extractSiweChainId(normalized)
+      if (!addr || !nonce || chainId === null) {
         console.warn('[auth] SIWE parse failed', describeSiweParseFailure(normalized, e))
         await recordSignInDiagnostic({
           outcome: 'rejected',
@@ -225,8 +226,9 @@ export function registerAuthRoutes(app: Hono<AppEnv>): void {
 
     // SEC-007: bind the signed-in session to an explicit supported EIP-4361 chain.
     // Lenient parsing must recover the same field; a missing or unsupported chain is never accepted.
+    const canonicalChainId = extractSiweChainId(normalized)
     const signedChainId = Number((siweMsg as any).chainId)
-    if (!Number.isSafeInteger(signedChainId) || !SUPPORTED_SIWE_CHAIN_IDS.includes(signedChainId as 8453 | 4663)) {
+    if (canonicalChainId === null || signedChainId !== canonicalChainId || !Number.isSafeInteger(signedChainId) || !SUPPORTED_SIWE_CHAIN_IDS.includes(signedChainId as 8453 | 4663)) {
       return c.json(
         { error: { message: 'SIWE message must include a supported chain ID (Base or Robinhood Chain).', type: 'invalid_request', code: 400 } },
         400
