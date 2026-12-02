@@ -161,7 +161,7 @@ export async function creditPaymentDeposit(
     if (payment.state === 'reorged' || payment.state === 'needs_reconciliation') {
       return {
         credited: false, settled: false, state: payment.state,
-        reconciliation: true,
+        reconciliation: payment.state === 'needs_reconciliation',
         destinationConflict: false, scopeConflict: false, ownershipConflict: false,
         reason: payment.state === 'needs_reconciliation' ? 'payment_requires_reconciliation' : 'payment_reorged_not_credited', balance: 0,
       }
