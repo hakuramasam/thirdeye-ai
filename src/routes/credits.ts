@@ -121,7 +121,7 @@ export async function recordPayment(args: {
                              state, confirmations, observed_block)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        ON CONFLICT (chain_id, tx_hash, token, received_by) DO NOTHING
-       RETURNING id, state`,
+       RETURNING id, state, user_id`,
       [id, args.intent?.id ?? null, args.userId, t.chain_id, t.token, t.tx_hash ?? null, args.receivedAt,
        t.from, t.raw_amount, t.decimals, args.usdMicros, args.priceUsd ?? null, args.pool ?? null,
        args.intent?.purpose ?? null, args.intent?.memo ?? null, args.status, args.refusalCode,
