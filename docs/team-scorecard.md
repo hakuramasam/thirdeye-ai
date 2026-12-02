@@ -19,7 +19,7 @@
 2. **An unsupported measure says so.** When the ledger cannot support a figure it returns `null` and `not_measurable` with the reason, never 0% or 100%.
 3. **Thin samples are labelled.** Every ratio carries `confidence: thin` below five observations.
 4. **Team scope applies to every query.** Stage, task and alert rows are filtered to `tdt_` agents exactly as runs are.
-5. **An open blocker is open at any age.** The current window counts every unacknowledged high alert.
+5. **An open blocker is open at any age.** The current window counts every unacknowledged high alert. The previous window is evaluated as of that window's end: include alerts created by then that were still unacknowledged at that cutoff, even if they were acknowledged later.
 6. **Failed money is counted.** Cost per success divides all spend by successes only.
 7. **A trend needs both ends.** `improving` or `worsening` is claimed only when both windows are measured.
 
