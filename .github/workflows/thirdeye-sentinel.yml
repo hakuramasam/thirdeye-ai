@@ -21,7 +21,6 @@ jobs:
         run: node scripts/agent-sentinel-review.mjs
       - name: Create SENTINEL-only GitHub App token
         id: app-token
-        if: always() && secrets.THIRDEYE_SENTINEL_APP_ID != '' && secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY != ''
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
