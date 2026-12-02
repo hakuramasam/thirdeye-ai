@@ -28,7 +28,7 @@ function validMcpServers(v: unknown): { ok: boolean; servers?: any[]; error?: st
       return { ok: false, error: `MCP server '${s.name}': url must be http(s)` }
     }
     if (s.headers !== undefined && (!s.headers || typeof s.headers !== 'object' || Array.isArray(s.headers) ||
-      Object.entries(s.headers).some(([name, value]) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || typeof value !== 'string' || /[\\r\\n]/.test(value)))) {
+      Object.entries(s.headers).some(([name, value]) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || typeof value !== 'string' || /[\r\n]/.test(value)))) {
       return { ok: false, error: `MCP server '${s.name}': headers must be a string map without line breaks` }
     }
     if (s.allowedTools !== undefined && (!Array.isArray(s.allowedTools) || s.allowedTools.some((name) => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name)))) {
