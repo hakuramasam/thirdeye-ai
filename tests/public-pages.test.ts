@@ -91,12 +91,14 @@ test('the docs name the real endpoints rather than a generic promise', async () 
   assert.ok(body.includes('x-thirdeye-cost-usd'), 'docs should name the billing header')
 })
 
-test('the API guide matches the gateway authentication middleware', async () => {
+test('the API guide documents the gateway authentication requirement', async () => {
   await migrate()
   const body = await (await app().request('/docs/api')).text()
   assert.match(body, /gateway requires a bearer API key in the .*Authorization.*header/i)
   assert.match(body, /Enabled model catalogue and per-model pricing\. Requires an API key\./)
-  assert.doesNotMatch(body, /The only endpoint that needs no key/)
+  assert.doesNotMatch(body, /the only endpoint that needs no key/i)
+  const gateway = await app().request('/api/v1/models')
+  assert.equal(gateway.status, 401, 'the real model gateway rejects an unauthenticated request')
 })
 
 test('the platform page does not promise provider pooling or automatic failover', async () => {
@@ -110,7 +112,8 @@ test('the roadmap distinguishes runtime pipeline code from production activation
   await migrate()
   const body = await (await app().request('/roadmap')).text()
   assert.match(body, /production telemetry does not yet show pipeline\/stage execution/)
-  assert.match(body, /Deposit finality/)
+  assert.match(body, /Deposit finality — in progress, not proven complete/)
+  assert.match(body, /confirmation-depth enforcement and canonical reorg reconciliation remain unproven/)
 })
 
 test('the partnership page states terms are private and names only disclosed partners', async () => {
