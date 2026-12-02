@@ -592,7 +592,7 @@ async function runAgentInner(
                 vercelToken: process.env.VERCEL_TOKEN,
                 githubRepo: env.githubRepo,
                 deadlineMs: hardCeiling,
-                serverless: env.isServerless || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker',
+                serverless: env.isServerless || process.env.THIRDEYE_RUNTIME === 'cloudflare-worker' || env.nodeEnv === 'production',
               })).slice(0, MAX_TOOL_RESULT_CHARS)
             } else if (tc.function.name === 'http_fetch' && agent.x402_enabled) {
               const sellers = typeof agent.x402_allowed_sellers === 'string'
