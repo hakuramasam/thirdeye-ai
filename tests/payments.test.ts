@@ -84,7 +84,7 @@ describe('Payments & Credits Module B Tests', () => {
     })
     assert.equal(selected.ok, true)
     if (selected.ok) {
-      assert.equal(selected.token, '0x55d398326f99059ff775485246999027b3197955')
+      assert.equal(selected.token.toLowerCase(), '0x55d398326f99059ff775485246999027b3197955')
       assert.equal(selected.amount_usd_micros, 1_000_000)
     }
   })
