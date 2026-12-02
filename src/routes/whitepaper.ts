@@ -203,7 +203,7 @@ is recorded.</p>
 <table><thead><tr><th>Claim</th><th>How to check it</th></tr></thead><tbody>
 <tr><td>Supply, balances, release state</td><td>Read <code>totalSupply()</code> and <code>balanceOf()</code> on basescan.org/token/0xA8A65A86E01D227Dbfd7C7a94d14344b33603df5</td></tr>
 <tr><td>Launch, pool and fee routing</td><td>The launch transaction above, decoded: the pool creation, the 200,000,000 transfer and the fee split all appear in its logs.</td></tr>
-<tr><td>Catalogue and prices</td><td><code>GET /api/v1/models</code>, unauthenticated and live. No stale copy is kept.</td></tr>
+<tr><td>Catalogue and prices</td><td><code>GET /api/v1/models</code>, authenticated with a bearer API key and live. No stale copy is kept.</td></tr>
 <tr><td>Deployed version</td><td><code>/status</code> prints the commit the running build came from and the size of the test suite at that commit.</td></tr>
 <tr><td>What changed and when</td><td><code>/changelog</code>, generated from the commit history rather than written by hand.</td></tr>
 <tr><td>Source</td><td>github.com/hakuramasam/thirdeye-ai</td></tr>
