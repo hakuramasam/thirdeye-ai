@@ -10,7 +10,7 @@ import { runAgent, type AgentRow } from '../agents/runner.js'
 import { pipelineIds } from '../agents/pipeline.js'
 import { acquireScheduleLock, finishScheduleLock, cronSlotKey } from '../agents/schedule-lock.js'
 
-type McpServerIn = { name?: string; url?: string; headers?: Record<string, string> }
+type McpServerIn = { name?: string; url?: string; headers?: Record<string, string>; auth?: { provider: 'agentmail' | 'cloudflare' }; allowedTools?: string[] }
 
 const MAX_AGENTS = 20
 const MAX_MCP_SERVERS = 5
@@ -26,7 +26,19 @@ function validMcpServers(v: unknown): { ok: boolean; servers?: any[]; error?: st
     if (typeof s.url !== 'string' || !/^https?:\/\//.test(s.url)) {
       return { ok: false, error: `MCP server '${s.name}': url must be http(s)` }
     }
-    servers.push({ name: s.name, url: s.url, ...(s.headers && typeof s.headers === 'object' ? { headers: s.headers } : {}) })
+    if (s.auth !== undefined && (!s.auth || !['agentmail', 'cloudflare'].includes(s.auth.provider))) {
+      return { ok: false, error: `MCP server '${s.name}': unsupported auth provider` }
+    }
+    if (s.allowedTools !== undefined && (!Array.isArray(s.allowedTools) || s.allowedTools.some((name) => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name)))) {
+      return { ok: false, error: `MCP server '${s.name}': allowedTools must contain exact tool names` }
+    }
+    servers.push({
+      name: s.name,
+      url: s.url,
+      ...(s.headers && typeof s.headers === 'object' ? { headers: s.headers } : {}),
+      ...(s.auth ? { auth: s.auth } : {}),
+      ...(s.allowedTools !== undefined ? { allowedTools: [...s.allowedTools] } : {}),
+    })
   }
   return { ok: true, servers }
 }
