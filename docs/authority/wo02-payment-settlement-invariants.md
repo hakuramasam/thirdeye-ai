@@ -18,7 +18,7 @@ A replay is considered settled only when all of those values match. A different 
 The payment-review and compatibility deposit endpoints use `creditPaymentDeposit`:
 
 1. Lock the payment row with `FOR UPDATE`.
-2. Validate the finality verdict and required confirmation depth before settlement; while holding the payment lock, re-check payment state, status, and the supplied confirmation count.
+2. Validate the RPC finality verdict and required confirmation depth before starting settlement. Inside the transaction, lock and re-check payment state/status; persist the validated confirmation count with the credited transition. The chain RPC verdict is not re-fetched while holding the database lock.
 3. Insert the idempotency/deposit row with destination and payment scope.
 4. Credit either the account ledger or the exact active API key.
 5. Update payment state and persist the validated confirmation depth.
