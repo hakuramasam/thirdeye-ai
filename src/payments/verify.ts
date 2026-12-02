@@ -523,7 +523,9 @@ export async function valueIncomingTransfer(
   if (rawAmount <= 0n) return { ok: false, code: 'zero_amount', message: 'Transfer amount must be positive.' }
   if (!tokenConfig.oracle) {
     const amountMicros = (rawAmount * 1_000_000n) / (10n ** BigInt(tokenConfig.decimals))
-    if (amountMicros < 10_000n) return { ok: false, code: 'zero_amount', message: 'Deposit value is below the $0.01 minimum.' }
+    // Preserve an auditable refused payment for sub-cent stablecoin transfers: zero valuation
+    // flows through decideCredit and recordPayment instead of disappearing before persistence.
+    if (amountMicros < 10_000n) return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: 0 }
     if (amountMicros > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, code: 'deposit_too_large', message: 'Deposit value exceeds the supported accounting range.' }
     return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
   }
@@ -539,7 +541,7 @@ export async function valueIncomingTransfer(
     if (netUsd > tokenConfig.oracle.maxDepositUsd) {
       return { ok: false, code: 'deposit_too_large', message: `Deposit exceeds the ${tokenConfig.oracle.maxDepositUsd} USD cap for ${tokenConfig.symbol}.` }
     }
-    if (netUsd < 0.01) return { ok: false, code: 'zero_amount', message: 'Deposit value is below $0.01 after conversion.' }
+    if (netUsd < 0.01) return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: 0, price_usd: quote.priceUsd, haircut_bps: tokenConfig.oracle.haircutBps, bonus_bps: Number(tokenConfig.oracle.bonusBps ?? 0), base_usd: netUsd }
     const bonusBps = Number(tokenConfig.oracle.bonusBps ?? 0)
     const amount = Math.floor(netUsd * (1 + bonusBps / 10_000) * 1_000_000)
     return {
