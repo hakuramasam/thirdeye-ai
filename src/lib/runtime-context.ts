@@ -1,6 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 type RuntimeDatabase = { connectionString: string; bindings: Record<string, unknown> }
+
+type HyperdriveBinding = { connectionString?: unknown }
+type WorkerDatabaseResolution = { connectionString: string; source: 'STAGING_DB' | 'PRODUCTION_DB' }
+
+/** Resolve only the database binding explicitly assigned to APP_ENV. Never cross-fallback. */
+export function resolveWorkerDatabaseBinding(
+  appEnv: string | undefined,
+  bindings: Record<string, unknown>,
+): WorkerDatabaseResolution | null {
+  const name = appEnv === 'staging' ? 'STAGING_DB' : appEnv === 'production' ? 'PRODUCTION_DB' : null
+  if (!name) return null
+  const binding = bindings[name] as HyperdriveBinding | undefined
+  const connectionString = typeof binding?.connectionString === 'string' ? binding.connectionString.trim() : ''
+  if (!connectionString) return null
+  return { connectionString, source: name }
+}
 const databaseContext = new AsyncLocalStorage<RuntimeDatabase>()
 
 /** Bind a Cloudflare Hyperdrive connection string to one request without mutating process.env. */
