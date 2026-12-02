@@ -28,6 +28,9 @@ on:
       - 'tests/profit-split.test.ts'
       - '.github/workflows/credit-ledger-postgres.yml'
 
+permissions:
+  contents: read
+
 jobs:
   postgres-credit-ledger:
     name: Credit ledger transactions against PostgreSQL 16
