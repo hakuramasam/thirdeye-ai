@@ -138,14 +138,14 @@ describe('Agents Module C Tests', () => {
         { name: 'cloudflare', url: 'https://mcp.cloudflare.com/mcp', headers: { Authorization: 'Bearer literal' }, auth: { provider: 'cloudflare' } },
         { CLOUDFLARE_API_TOKEN: 'test-cloudflare-token' }
       ),
-      /Credential headers must come from a runtime secret reference/
+      /Credential headers must come from the runtime secret reference/
     )
     assert.throws(
       () => resolveMcpHeaders(
         { name: 'custom', url: 'https://custom.example/mcp', headers: { 'x-api-key': 'literal-secret' } },
         {}
       ),
-      /Credential headers must come from a runtime secret reference/
+      /Credential headers must come from the runtime secret reference/
     )
   })
 
