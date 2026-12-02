@@ -111,12 +111,18 @@ test('a production boot without a connection string is refused even off serverle
   assert.equal(validateDatabase({ databaseUrl: '', nodeEnv: 'production' }).length, 1)
   assert.equal(validateDatabase({ databaseUrl: '', nodeEnv: 'production', pgliteEnabled: true }).length, 1, 'PGlite opt-in never makes production safe without Postgres')
   // Local work and the test suite run the file-backed database on purpose.
-  assert.deepEqual(validateDatabase({ databaseUrl: '', nodeEnv: 'development', pgliteEnabled: true }), [])
-  assert.deepEqual(validateDatabase({ databaseUrl: '', isServerless: false, pgliteEnabled: true }), [])
+  assert.deepEqual(validateDatabase({ databaseUrl: '', nodeEnv: 'development', pgliteEnabled: true, appEnv: 'local' }), [])
+  assert.deepEqual(validateDatabase({ databaseUrl: '', isServerless: false, pgliteEnabled: true, appEnv: 'test' }), [])
   const implicit = validateDatabase({ databaseUrl: '', nodeEnv: 'development' })
   assert.equal(implicit.length, 1)
   assert.equal(implicit[0].name, 'PGLITE_MODE')
   assert.match(implicit[0].problem, /PGLITE_MODE=1/)
+  const undeclared = validateDatabase({ databaseUrl: '', nodeEnv: 'development', pgliteEnabled: true })
+  assert.equal(undeclared[0].name, 'PGLITE_MODE', 'a PGlite flag without an explicit local/test classification is refused')
+  const staging = validateDatabase({ databaseUrl: '', nodeEnv: 'development', appEnv: 'staging', pgliteEnabled: true })
+  assert.equal(staging[0].name, 'DATABASE_URL', 'a staging classification cannot be overridden by PGLite_MODE')
+  assert.equal(validateDatabase({ databaseUrl: '   ', nodeEnv: 'development', appEnv: 'local', pgliteEnabled: true }).length, 0, 'whitespace-only URLs are treated as absent in explicit local mode')
+  assert.equal(validateDatabase({ databaseUrl: '   ', isServerless: true })[0].name, 'DATABASE_URL', 'whitespace-only URLs are missing on deployed runtimes')
 })
 
 test('a real connection string passes, and a wrong scheme does not', () => {
