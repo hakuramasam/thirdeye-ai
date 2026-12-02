@@ -513,8 +513,10 @@ export async function valueIncomingTransfer(transfer: IncomingTransfer): Promise
   }
   if (rawAmount <= 0n) return { ok: false, code: 'zero_amount', message: 'Transfer amount must be positive.' }
   if (!tokenConfig.oracle) {
-    const amount = Number((rawAmount * 1_000_000n) / (10n ** BigInt(tokenConfig.decimals)))
-    return { ok: true, token: tokenConfig.address, raw_amount: rawAmount.toString(), amount_usd_micros: amount }
+    const amountMicros = (rawAmount * 1_000_000n) / (10n ** BigInt(tokenConfig.decimals))
+    if (amountMicros <= 0n) return { ok: false, code: 'zero_amount', message: 'Deposit value is below $0.01.' }
+    if (amountMicros > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, code: 'deposit_too_large', message: 'Deposit value exceeds the supported accounting range.' }
+    return { ok: true, token: tokenConfig.address, raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
   }
   try {
     const quote = await getTokenPriceUsd(tokenConfig)
