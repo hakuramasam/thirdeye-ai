@@ -223,9 +223,11 @@ test('every live agent has a unique least-privilege GitHub App identity', () => 
   assert.equal(new Set(identities.map((x) => x.app_slug)).size, ROSTER.length, 'each role needs its own App actor')
   const qa = identities.find((x) => x.agent_id === 'tdt_qa')
   const sentinel = identities.find((x) => x.agent_id === 'tdt_sentinel')
+  const blockchain = identities.find((x) => x.agent_id === 'tdt_blockchain')
   assert.notEqual(qa.app_slug, sentinel.app_slug)
   assert.equal(qa.permission_profile, 'review-check')
   assert.equal(sentinel.permission_profile, 'review-check')
+  assert.equal(blockchain.permission_profile, 'restricted-builder')
   for (const reviewer of [qa, sentinel]) {
     const p = GITHUB_IDENTITIES.permission_profiles[reviewer.permission_profile]
     assert.equal(p.contents, 'read', 'reviewers cannot modify source')
