@@ -5,12 +5,14 @@
 // the strict EIP-4361 parser could not read (CRLF endings, a browser that re-serialises the text),
 // and a domain in the message that did not match the host the request arrived on (a proxy browser
 // or a wallet in-app browser presenting a different location than the request it just made).
+process.env.PGLITE_MODE = '1'
 process.env.PGLITE_DIR = 'memory://'
+process.env.APP_ENV = 'test'
+process.env.NODE_ENV = 'test'
 delete process.env.DATABASE_URL
 delete process.env.DATABASE_URL_UNPOOLED
 // env.ts prefers PREVIEW_DATABASE_URL, so an inherited value would point this suite at a real database.
 delete process.env.PREVIEW_DATABASE_URL
-process.env.NODE_ENV = 'production'
 
 import test, { before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -19,9 +21,10 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 const { migrate, query } = await import('../src/db/index.js')
 const { env } = await import('../src/lib/env.js')
+env.nodeEnv = 'production' // Exercise production SIWE policy while the DB remains explicitly test-only.
 const { registerAuthRoutes, SIGNIN_LOG_RETENTION_DAYS, pruneExpiredNonces } = await import('../src/routes/auth.js')
 import type { AppEnv } from '../src/lib/types.js'
-const { normalizeSiweText, extractSiweDomain, normalizeHost, allowedSiweHosts, decideSiwe } = await import(
+const { normalizeSiweText, extractSiweDomain, extractSiweChainId, parseEip1193ChainId, normalizeHost, allowedSiweHosts, decideSiwe } = await import(
   '../src/lib/security.js'
 )
 
@@ -35,6 +38,7 @@ function buildSiwe(opts: {
   eol?: string
   /** Drop the fields a strict parser requires, to force the tolerant path. */
   minimal?: boolean
+  chainId?: number | null
 }): string {
   const lines = [
     `${opts.domain ?? HOST} wants you to sign in with your Ethereum account:`,
@@ -44,8 +48,9 @@ function buildSiwe(opts: {
     '',
   ]
   if (!opts.minimal) {
-    lines.push('URI: https://' + (opts.domain ?? HOST), 'Version: 1', 'Chain ID: 8453')
+    lines.push('URI: https://' + (opts.domain ?? HOST), 'Version: 1')
   }
+  if (opts.chainId !== null) lines.push(`Chain ID: ${opts.chainId ?? 8453}`)
   lines.push(`Nonce: ${opts.nonce}`, `Issued At: ${new Date().toISOString()}`)
   return lines.join(opts.eol ?? '\n')
 }
@@ -98,6 +103,24 @@ test('the domain is recovered from the first line, and only from a real SIWE fir
   assert.equal(extractSiweDomain('thirdeye-ai-alpha.vercel.app:443 wants you to sign in with your Ethereum account:'), 'thirdeye-ai-alpha.vercel.app')
   assert.equal(extractSiweDomain('hello world'), null)
   assert.equal(extractSiweDomain(''), null)
+})
+
+test('SIWE chain id must be the single canonical field between Version and Nonce', () => {
+  assert.equal(extractSiweChainId(buildSiwe({ nonce: 'abc', chainId: 8453 })), 8453)
+  const statementSpoof = buildSiwe({ nonce: 'abc', chainId: null }).replace('Sign in to Thirdeye AI', 'Sign in to Thirdeye AI\nChain ID: 8453')
+  assert.equal(extractSiweChainId(statementSpoof), null)
+  const duplicate = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Chain ID: 8453', 'Chain ID: 8453\nChain ID: 4663')
+  assert.equal(extractSiweChainId(duplicate), null)
+  const misplaced = buildSiwe({ nonce: 'abc', chainId: 8453 }).replace('Version: 1\nChain ID: 8453', 'Chain ID: 8453\nVersion: 1')
+  assert.equal(extractSiweChainId(misplaced), null)
+})
+
+test('wallet chain ids reject malformed hex quantities instead of parseInt prefixes', () => {
+  assert.equal(parseEip1193ChainId('0x2105'), 8453)
+  assert.equal(parseEip1193ChainId('0x1237'), 4663)
+  for (const value of ['2105', '0x2105garbage', '0x', '0x00', '0x-1', '0x20000000000000']) {
+    assert.equal(parseEip1193ChainId(value), 0, `${value} must be rejected`)
+  }
 })
 
 test('hosts are compared as bare hostnames, whichever header or proxy produced them', () => {
@@ -164,7 +187,7 @@ test('a signature over the normalised text is accepted too, since some wallets r
   assert.equal(r.status, 200, JSON.stringify(r.body))
 })
 
-test('a message missing EIP-4361 fields signs in, and the tolerant path is recorded', async () => {
+test('a message missing optional EIP-4361 fields signs in only when chain ID is still present', async () => {
   const app = makeApp()
   const { nonce, domain } = await issueNonce(app, '203.0.113.14')
   const message = buildSiwe({ nonce, domain: domain ?? HOST, minimal: true })
@@ -175,6 +198,26 @@ test('a message missing EIP-4361 fields signs in, and the tolerant path is recor
   assert.equal(row.outcome, 'accepted')
   assert.equal(row.reason, 'lenient_accepted')
   assert.equal(row.lenient, true)
+})
+
+test('a signed SIWE message with an unsupported chain ID is rejected', async () => {
+  const app = makeApp()
+  const { nonce } = await issueNonce(app, '203.0.113.40')
+  const message = buildSiwe({ nonce, chainId: 1 })
+  const signature = await account.signMessage({ message })
+  const r = await verify(app, '203.0.113.40', message, signature)
+  assert.equal(r.status, 400)
+  assert.match(r.body.error.message, /supported chain ID/)
+})
+
+test('a lenient SIWE message without a chain ID is rejected', async () => {
+  const app = makeApp()
+  const { nonce } = await issueNonce(app, '203.0.113.41')
+  const message = buildSiwe({ nonce, minimal: true, chainId: null })
+  const signature = await account.signMessage({ message })
+  const r = await verify(app, '203.0.113.41', message, signature)
+  assert.equal(r.status, 400)
+  assert.match(r.body.error.message, /supported chain ID/)
 })
 
 test('a message naming another site is refused, with the reason, and recorded', async () => {

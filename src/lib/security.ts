@@ -52,7 +52,8 @@ export type SiweDecision = { ok: boolean; reason?: string; lenient: boolean }
  * runs at `memory://`. Every request then reads an empty database and every write is discarded on
  * the next cold start, answering 200 the whole time, with nothing in the logs to say so. A local
  * check-out may run that way on purpose (the file-backed dev database and the test suite both do),
- * so the refusal is scoped to a deployment: serverless, or NODE_ENV=production.
+ * so the refusal is scoped to an explicitly classified local/test runtime. PGLite is never enabled
+ * by NODE_ENV defaults or by a flag alone; APP_ENV must be exactly local or test.
  *
  * The check names the variable and never the value, like the secret rules beside it.
  */
@@ -62,14 +63,29 @@ export function validateDatabase(input: {
   databaseUrlVar?: string
   isServerless?: boolean
   nodeEnv?: string
+  /** PGlite is a deliberate local/test mode, never an implicit fallback. */
+  pgliteEnabled?: boolean
+  /** Explicit runtime classification; only local/test may opt into embedded storage. */
+  appEnv?: string
 }): SecretProblem[] {
-  const deployed = Boolean(input.isServerless) || (input.nodeEnv ?? 'development') === 'production'
-  if (!deployed) return []
+  const appEnv = String(input.appEnv ?? '').trim().toLowerCase()
+  const explicitlyLocal = appEnv === 'local' || appEnv === 'test'
+  const deployed = Boolean(input.isServerless) || (input.nodeEnv ?? 'development') === 'production' || appEnv === 'staging' || appEnv === 'production'
+  const databaseUrl = String(input.databaseUrl ?? '').trim()
+  const pgliteAllowed = Boolean(input.pgliteEnabled) && explicitlyLocal && !deployed
   const problems: SecretProblem[] = []
+  if (!deployed && !databaseUrl && !pgliteAllowed) {
+    problems.push({
+      name: 'PGLITE_MODE',
+      problem: 'unset database URL requires an explicit local/test opt-in with PGLITE_MODE=1; implicit embedded-database fallback is disabled',
+    })
+    return problems
+  }
+  if (!deployed) return []
   // Name the variable in play, not the conventional one: a preview reads PREVIEW_DATABASE_URL, so
   // reporting DATABASE_URL would send an operator to a variable that is not being consulted.
   const name = input.databaseUrlVar || 'DATABASE_URL'
-  const url = String(input.databaseUrl ?? '').trim()
+  const url = databaseUrl
   if (!url) {
     problems.push({
       name,
@@ -101,6 +117,45 @@ export function normalizeSiweText(raw: string): string {
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+$/gm, '')
     .replace(/\s+$/, '')
+}
+
+/** Parse an EIP-1193 eth_chainId quantity without accepting prefixes, suffixes or overflow. */
+export function parseEip1193ChainId(value: unknown): number {
+  if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) return 0
+  try {
+    const parsed = BigInt(value)
+    return parsed > 0n && parsed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed) : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Recover the EIP-4361 Chain ID field from its canonical position. A matching-looking line in the
+ * statement is not a chain binding: require exactly one Version, Chain ID and Nonce field in order.
+ */
+export function extractSiweChainId(raw: string): number | null {
+  const lines = normalizeSiweText(raw).split('\n')
+  const nonceIndices = lines.map((line, index) => /^Nonce: [A-Za-z0-9_-]+$/.test(line) ? index : -1).filter((index) => index >= 0)
+  if (nonceIndices.length !== 1) return null
+  const nonceIndex = nonceIndices[0]
+  // EIP-4361 permits the URI/Version fields to be omitted by the mobile compatibility path.
+  // The field block still starts after the final blank separator before Nonce; statement text
+  // (including a forged "Chain ID:" line) is therefore never interpreted as a field.
+  let separatorIndex = -1
+  for (let index = 0; index < nonceIndex; index += 1) {
+    if (lines[index] === '') separatorIndex = index
+  }
+  if (separatorIndex < 0) return null
+  const fields = lines.slice(separatorIndex + 1, nonceIndex + 1)
+  const chains = fields.map((line, index) => /^Chain ID: ([0-9]+)$/.test(line) ? index : -1).filter((index) => index >= 0)
+  const versions = fields.map((line, index) => /^Version: 1$/.test(line) ? index : -1).filter((index) => index >= 0)
+  if (chains.length !== 1 || versions.length > 1) return null
+  if (versions.length === 1 && versions[0] >= chains[0]) return null
+  const match = fields[chains[0]].match(/^Chain ID: ([0-9]+)$/)
+  if (!match) return null
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
 /**

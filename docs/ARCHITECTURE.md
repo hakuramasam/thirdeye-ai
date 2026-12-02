@@ -3,7 +3,7 @@
 OpenRouter-style AI gateway + autonomous agent platform. Working name, easy to rename.
 
 - **Runtime**: Node 20+, TypeScript ESM (`"type": "module"`), Hono web framework.
-- **DB**: Postgres. Dual driver via `src/db/index.ts`: `DATABASE_URL` set → hosted Postgres (`pg`), unset → embedded PGlite (demo mode).
+- **DB**: Production and shared environments require Postgres (`DATABASE_URL` / `PREVIEW_DATABASE_URL`). PGlite is only available when explicitly opted into for local/test work with `PGLITE_MODE=1`; there is no implicit fallback when a database URL is missing.
 - **Frontend**: Vite + React in `web/`, served at `/`, API under `/api/*` (same origin; Vite dev proxy forwards `/api` to :8787).
 - **Money**: all amounts are **USD micros integers** (1,000,000 = $1.00).
 - **Errors** (OpenAI-style, everywhere):
@@ -29,7 +29,7 @@ routes are session-auth (`requireUser`). The app object is created in `src/app.t
 by the integrator; do not create servers.
 
 Hono context: `c.get('user')`, `c.get('apiKey')` (typed via `AppEnv`).
-Always call `await migrate()` before any DB use in tests (`migrate()` is idempotent).
+Always call `await migrate()` before any DB use in tests (`migrate()` is idempotent). The standard `npm test` runner explicitly sets `PGLITE_MODE=1`; never set it in Vercel or production. Local development without a Postgres URL must deliberately opt in with `PGLITE_MODE=1`.
 
 ## Modules / file ownership
 
@@ -120,13 +120,13 @@ OpenAI-compatible inference API.
   - `GET /api/auth/nonce` → `{ nonce }` (random 32-hex, stored in auth_nonces, 10 min TTL — delete on use)
   - `POST /api/auth/verify` `{ message, signature }` — parse+verify SIWE (siwe package): signature valid, nonce match+delete, issued recently. Upsert user by wallet (lowercase), set session cookie via `createSessionToken`+`setSessionCookie`. → `{ user }`. If `env.platformReceiverAddress` empty → don't block.
   - `POST /api/auth/logout` → clear cookie
-  - `GET /api/me` (attachUser) → `{ user | null, mode }` where mode = `dbMode()` ('postgres' = LIVE, 'pglite' = DEMO)
+  - `GET /api/me` (attachUser) → `{ user | null, mode }` where mode = `dbMode()` ('postgres' = LIVE, 'pglite' = DEMO; PGlite requires explicit APP_ENV=local/test and PGLITE_MODE=1)
   - `GET /api/healthz` (no auth) → `{ ok: true, mode: dbMode(), time }`
 - Frontend `web/` (Vite+React, single-page tabs, dark professional design, pure CSS — no UI libs):
   - **Wallet connect**: EIP-6963 multi-wallet discovery (`eip6963:announceProvider` event) + fallback `window.ethereum`. Show detected wallets (MetaMask, Rainbow, OKX, Bitget…) with names/icons via `eip6963` `icon` data URI. After connect → SIWE sign (build message with `createSiweMessage`-style helper or siwe package client-side) using the nonce endpoint → POST verify → session.
   - viem only (no wagmi/RainbowKit — they need a WalletConnect projectId; EIP-6963 covers injected wallets without it).
   - **Tabs** (only when signed in): Overview (balance, 14-day usage bar chart hand-rolled SVG, recent ledger), API Keys (list/create/revoke; show secret once; per-key RPM/TPM inputs), BYOK (add/remove provider key per provider name — free text provider name + key, stored encrypted), Credits (receiver address + copy button, chains/tokens table, submit `{chain, tx_hash}` form → balance), Agents (list/create/edit/delete + "Run now" showing output), Models (catalog with prices), Docs (curl quickstart).
-  - Demo mode badge when `/api/me` mode is 'pglite' (banner: "Demo mode — data resets; connect Postgres via DATABASE_URL").
+  - Demo mode badge when `/api/me` mode is 'pglite' (banner: "Demo mode — data resets; connect Postgres via DATABASE_URL"). PGlite is never an implicit deployment fallback.
   - `web/src/main.tsx` etc. — full replacement of the stub. Must build (`npm run build:web`) cleanly.
 - `src/routes/keys.ts` — `registerKeysRoutes(app)` (requireUser), dashboard API:
   - `GET /api/keys` — list keys (prefix, name, rpm, tpm, created, revoked) 
