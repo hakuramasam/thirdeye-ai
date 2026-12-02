@@ -10,7 +10,7 @@ const { env } = await import('../src/lib/env.js')
 const { createSessionToken } = await import('../src/lib/session.js')
 const { debitForUsage, creditDeposit, getBalanceMicros } = await import('../src/lib/billing.js')
 const { CHAINS, getChain } = await import('../src/payments/chains.js')
-const { parseTransferLogs } = await import('../src/payments/verify.js')
+const { parseTransferLogs, findIncomingTransfer, valueIncomingTransfer } = await import('../src/payments/verify.js')
 const { registerCreditsRoutes } = await import('../src/routes/credits.js')
 const { registerStatsRoutes } = await import('../src/routes/stats.js')
 import type { AppEnv } from '../src/lib/types.js'
@@ -22,6 +22,20 @@ function addressToTopic(addr: string): string {
 
 function uint256ToHex(val: bigint): string {
   return '0x' + val.toString(16).padStart(64, '0')
+}
+
+async function withJsonRpcStub(responses: Record<string, any[]>, run: () => Promise<void>) {
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_input: any, init: any) => {
+    const request = JSON.parse(String(init?.body ?? '{}'))
+    const queue = responses[request.method] ?? []
+    const result = queue.length ? queue.shift() : null
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as any
+  try { await run() } finally { globalThis.fetch = original }
 }
 
 function makeFixtureReceipt({
@@ -54,6 +68,47 @@ function makeFixtureReceipt({
 }
 
 describe('Payments & Credits Module B Tests', () => {
+  it('values the exact transfer selected by the receipt scanner', async () => {
+    const selected = await valueIncomingTransfer({
+      chain_id: 56,
+      tx_hash: '0x' + '1'.repeat(64),
+      token: '0x55d398326f99059ff775485246999027b3197955',
+      from: '0x' + '2'.repeat(40),
+      to: '0x' + '3'.repeat(40),
+      raw_amount: '1000000000000000000',
+      decimals: 18,
+      registered: true,
+      block_number: 10,
+      confirmations: 12,
+      required_confirmations: 10,
+    })
+    assert.equal(selected.ok, true)
+    if (selected.ok) {
+      assert.equal(selected.token, '0x55d398326f99059ff775485246999027b3197955')
+      assert.equal(selected.amount_usd_micros, 1_000_000)
+    }
+  })
+
+  it('a single null receipt stays retryable, while a canonical block mismatch confirms a reorg', async () => {
+    const hash = '0x' + '9'.repeat(64)
+    await withJsonRpcStub({
+      eth_getTransactionReceipt: [null],
+      eth_getTransactionByHash: [null],
+    }, async () => {
+      const missing = await findIncomingTransfer({ chainId: 8453, txHash: hash, receivers: ['0x' + '1'.repeat(40)] })
+      assert.equal(missing.ok, false)
+      if (!missing.ok) assert.equal(missing.code, 'receipt_unavailable')
+    })
+    await withJsonRpcStub({
+      eth_getTransactionReceipt: [null],
+      eth_getTransactionByHash: [{ blockNumber: '0x64', blockHash: '0x' + 'a'.repeat(64) }],
+      eth_getBlockByNumber: [{ hash: '0x' + 'b'.repeat(64) }],
+    }, async () => {
+      const reorg = await findIncomingTransfer({ chainId: 8453, txHash: hash, receivers: ['0x' + '1'.repeat(40)] })
+      assert.equal(reorg.ok, false)
+      if (!reorg.ok) assert.equal(reorg.code, 'reorg_confirmed')
+    })
+  })
   const testUser = {
     id: 'usr_test_b',
     wallet: '0x2222222222222222222222222222222222222222',
@@ -228,18 +283,24 @@ describe('Payments & Credits Module B Tests', () => {
     const badChainJson = await badChainRes.json()
     assert.equal(badChainJson.error.code, 'not_found')
 
-    // POST /api/credits/deposit with configured receiver and fake zero txHash
+    // Stub the chain RPC: this test is about a null receipt, not public-node availability.
     const fakeZeroTxHash = '0x' + '0'.repeat(64)
-    const fakeZeroRes = await app.request('/api/credits/deposit', {
-      method: 'POST',
-      headers: {
-        'x-session-token': sessionToken,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ chain: 'base', tx_hash: fakeZeroTxHash }),
+    let fakeZeroJson: any
+    await withJsonRpcStub({
+      eth_getTransactionReceipt: [null],
+      eth_getTransactionByHash: [null],
+    }, async () => {
+      const fakeZeroRes = await app.request('/api/credits/deposit', {
+        method: 'POST',
+        headers: {
+          'x-session-token': sessionToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ chain: 'base', tx_hash: fakeZeroTxHash }),
+      })
+      assert.equal(fakeZeroRes.status, 422)
+      fakeZeroJson = await fakeZeroRes.json()
     })
-    assert.equal(fakeZeroRes.status, 422)
-    const fakeZeroJson = await fakeZeroRes.json()
     assert.equal(fakeZeroJson.error.code, 'receipt_unavailable')
 
     // Unconfigured receiver address behavior
