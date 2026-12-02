@@ -327,4 +327,51 @@ describe('PH2-003 addressable artifacts', () => {
     assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
   })
 
+  it('rechecks task ownership immediately before executing repo_write', async () => {
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'read',100000,3) RETURNING *`,
+      [`tdt_expire_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const taskId = `tsk_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+    await query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, owner_agent_id, status)
+       VALUES ($1,$2,'expiring write task','recheck before write',$3,'in_progress')`,
+      [taskId, `corr_${randomUUID()}`, agent.id]
+    )
+    const calls: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        calls.push(params)
+        if (calls.length === 1) {
+          assert.equal((params.tools ?? []).some((tool: any) => tool.function?.name === 'repo_write'), true)
+          await query(`UPDATE agent_tasks SET status = 'completed' WHERE id = $1`, [taskId])
+          return {
+            content: '',
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            tool_calls: [toolCall('repo_write', {
+              branch: 'should-not-write',
+              title: 'Must be refused',
+              body: 'The task completed before the tool call.',
+              files: [{ path: 'src/example.ts', content: 'export const example = true' }],
+            })],
+          }
+        }
+        return { content: 'write refused as expected', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Attempt a write after the task is completed.', user, {
+      llm,
+      allowWrite: true,
+      taskId,
+    })
+    assert.equal(result.status, 'success')
+    const toolMessage = calls[1].messages.find((message: any) => message.role === 'tool')
+    assert.ok(toolMessage)
+    assert.match(toolMessage.content, /repo_write refused: task is no longer owned and in progress/i)
+    assert.doesNotMatch(toolMessage.content, /Pull request opened/i)
+  })
+
 })
