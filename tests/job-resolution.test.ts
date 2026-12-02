@@ -270,15 +270,15 @@ describe('PH2-005 job resolution queue', () => {
     const correlationId = nextCorrelation()
     const { task } = await openJob({ correlationId, title: 'owner enforcement' })
     const expectedOwner = getJobStage('intake')!.owner
-    await claimTask(task.id, expectedOwner)
+    const claim = await claimTask(task.id, expectedOwner)
     await assert.rejects(
-      () => advanceJob(task.id, { verdict: 'forged' }, 'agent_not_the_owner'),
+      () => advanceJob(task.id, { verdict: 'forged' }, 'agent_not_the_owner', claim?.claim_token ?? undefined),
       (err: any) => err instanceof StageOrderError && err.code === 'owner_unavailable'
     )
     const unchanged = await one(`SELECT status, owner_agent_id FROM agent_tasks WHERE id = $1`, [task.id]) as any
     assert.equal(unchanged.status, 'in_progress')
     assert.equal(unchanged.owner_agent_id, expectedOwner)
-    const completed = await advanceJob(task.id, { verdict: 'real owner' }, expectedOwner)
+    const completed = await advanceJob(task.id, { verdict: 'real owner' }, expectedOwner, claim?.claim_token ?? undefined)
     assert.equal(completed.completed.status, 'completed')
   })
 
@@ -311,8 +311,8 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal((await frontierStage(correlationId))!.stage.id, 'intake')
 
     // Even one stage in, release is still not reachable: the frontier moves, it does not disappear.
-    await claimTask(intake.id, getJobStage('intake')!.owner)
-    const step = await advanceJob(intake.id, { verdict: 'intake done' }, getJobStage('intake')!.owner)
+    const intakeClaim = await claimTask(intake.id, getJobStage('intake')!.owner)
+    const step = await advanceJob(intake.id, { verdict: 'intake done' }, getJobStage('intake')!.owner, intakeClaim?.claim_token ?? undefined)
     assert.equal(step.next!.stage.id, 'define_success')
     await assert.rejects(
       () => advanceJob(jumped.id, { verdict: 'shipped' }, getJobStage('release')!.owner),
