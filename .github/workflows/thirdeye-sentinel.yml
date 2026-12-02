@@ -1,0 +1,45 @@
+name: Thirdeye SENTINEL independent security check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  sentinel:
+    name: thirdeye-sentinel / security-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run deterministic security review
+        id: review
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/agent-sentinel-review.mjs
+      - name: Create SENTINEL-only GitHub App token
+        id: app-token
+        if: always() && secrets.THIRDEYE_SENTINEL_APP_ID != '' && secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-checks: write
+          permission-contents: read
+          permission-pull-requests: read
+      - name: Publish exact-SHA SENTINEL evidence
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          CHECK_NAME: thirdeye-sentinel / security-review
+          CHECK_CONCLUSION: ${{ job.status == 'success' && steps.review.outcome == 'success' && 'success' || 'failure' }}
+          CHECK_TITLE: Thirdeye SENTINEL deterministic security review
+          CHECK_SUMMARY: Deterministic diff review for credential exposure, unsafe workflow permissions and whitespace errors. This is not a substitute for human security review.
+        run: node scripts/publish-agent-check.mjs
