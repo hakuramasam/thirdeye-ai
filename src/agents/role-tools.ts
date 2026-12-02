@@ -265,21 +265,35 @@ export async function readCheckRuns(
   if (!/^[0-9a-f]{40}$/i.test(sha)) {
     throw new Error(`readCheckRuns refused: '${sha}' is not a 40-character hex commit sha`)
   }
+  assertConfiguredRepo('readCheckRuns', owner, repo, deps)
 
   const token = githubTokenOf(deps)
-  const url = `https://api.github.com/repos/${owner}/${repo}/commits/${sha}/check-runs`
-  const res = await resolveFetch(deps)(url, { method: 'GET', headers: githubHeaders(token) })
-  if (!res.ok) throw new Error(`readCheckRuns failed: GitHub returned HTTP ${res.status}`)
+  const checksRaw: any[] = []
+  let totalCount: number | null = null
+  // GitHub defaults to 30 check runs. Fetch every page (up to its 1,000-result API ceiling);
+  // incomplete or inconsistent pagination is never reported as green.
+  for (let page = 1; page <= 10; page += 1) {
+    const url = new URL(`https://api.github.com/repos/${owner}/${repo}/commits/${sha}/check-runs`)
+    url.searchParams.set('per_page', '100')
+    url.searchParams.set('page', String(page))
+    const res = await fetchWithDeadline(deps, url.toString(), { method: 'GET', headers: githubHeaders(token) })
+    if (!res.ok) throw new Error(`readCheckRuns failed: GitHub returned HTTP ${res.status}`)
+    const body: any = await res.json()
+    const pageRuns = Array.isArray(body?.check_runs) ? body.check_runs : []
+    if (page === 1) {
+      totalCount = Number.isInteger(body?.total_count) && body.total_count >= 0 ? body.total_count : null
+    }
+    checksRaw.push(...pageRuns)
+    if (totalCount === null || checksRaw.length >= totalCount || pageRuns.length < 100) break
+  }
 
-  const body: any = await res.json()
-  const checks: CheckRun[] = (Array.isArray(body?.check_runs) ? body.check_runs : []).map((run: any) => ({
-    name: String(run?.name ?? ''),
-    status: String(run?.status ?? ''),
-    conclusion: run?.conclusion == null ? null : String(run.conclusion),
+  const checks: CheckRun[] = checksRaw.map((run: any) => ({
+    name: redact(String(run?.name ?? ''), deps),
+    status: redact(String(run?.status ?? ''), deps),
+    conclusion: run?.conclusion == null ? null : redact(String(run.conclusion), deps),
   }))
-
-  // No checks is not green: nothing has verified the commit yet.
-  const allGreen = checks.length > 0 && checks.every((c) => c.status === 'completed' && c.conclusion === 'success')
+  const complete = totalCount !== null && checks.length === totalCount
+  const allGreen = complete && totalCount! > 0 && checks.every((item) => item.status === 'completed' && item.conclusion === 'success')
   return { sha, checks, allGreen }
 }
 
@@ -301,7 +315,11 @@ export async function openPullRequest(
   const head = requireString('openPullRequest', 'head', input.head)
   const base = requireString('openPullRequest', 'base', input.base)
   const title = requireString('openPullRequest', 'title', input.title)
-  const body = input.body === undefined ? '' : String(input.body)
+  if (input.body !== undefined && typeof input.body !== 'string') {
+    throw new Error(`openPullRequest refused: 'body' must be a string when provided`)
+  }
+  const body = input.body === undefined ? '' : redact(input.body as string, deps)
+  assertConfiguredRepo('openPullRequest', owner, repo, deps)
 
   if (head === base) {
     throw new Error(`openPullRequest refused: head and base are both '${base}', which would open an empty pull request`)
@@ -309,7 +327,7 @@ export async function openPullRequest(
 
   const token = githubTokenOf(deps)
   const url = `https://api.github.com/repos/${owner}/${repo}/pulls`
-  const res = await resolveFetch(deps)(url, {
+  const res = await fetchWithDeadline(deps, url, {
     method: 'POST',
     headers: { ...githubHeaders(token), 'content-type': 'application/json' },
     body: JSON.stringify({ title, head, base, body }),
@@ -319,7 +337,7 @@ export async function openPullRequest(
   const created: any = await res.json()
   return {
     number: Number(created?.number),
-    url: String(created?.html_url ?? created?.url ?? ''),
+    url: redact(String(created?.html_url ?? created?.url ?? ''), deps),
     draft: Boolean(created?.draft),
   }
 }
@@ -341,10 +359,10 @@ export async function readDeployStatus(
   const project = requireString('readDeployStatus', 'project', input.project)
 
   const token = deps.vercelToken ?? process.env.VERCEL_TOKEN ?? ''
-  if (!token) throw new Error('Vercel token is not configured, so this tool cannot read deploy status')
+  if (!token) throw new Error('Vercel token is not configured, so this tool cannot read domain status')
 
   const url = `https://api.vercel.com/v9/projects/${encodeURIComponent(project)}/domains`
-  const res = await resolveFetch(deps)(url, {
+  const res = await fetchWithDeadline(deps, url, {
     method: 'GET',
     headers: {
       accept: 'application/json',
@@ -355,12 +373,13 @@ export async function readDeployStatus(
   if (!res.ok) throw new Error(`readDeployStatus failed: Vercel returned HTTP ${res.status}`)
 
   const body: any = await res.json()
-  const domains: DeployDomain[] = (Array.isArray(body?.domains) ? body.domains : []).map((d: any) => ({
-    name: String(d?.name ?? ''),
-    verified: Boolean(d?.verified),
+  const domains: DeployDomain[] = (Array.isArray(body?.domains) ? body.domains : []).map((domain: any) => ({
+    name: redact(String(domain?.name ?? ''), deps),
+    verified: Boolean(domain?.verified),
   }))
 
-  return { project, domains }
+  // Domain ownership verification is not deployment health or proof that traffic is served.
+  return { project: redact(project, deps), domains }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -440,7 +459,7 @@ export const ROLE_TOOLS: readonly RoleToolDefinition[] = [
   {
     name: 'read_deploy_status',
     description:
-      'Read the domains attached to a Vercel project and whether each is verified. Use it to check a deployment actually exists instead of asserting it does.',
+      'Read domain verification for a Vercel project only. A verified domain does not prove that a deployment succeeded or is currently serving traffic.',
     requiresWrite: false,
     parameters: {
       type: 'object',
