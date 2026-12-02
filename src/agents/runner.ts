@@ -156,6 +156,21 @@ function asMcpServers(v: McpServerConfig[] | string): McpServerConfig[] {
   try { const p = JSON.parse(v || '[]'); return Array.isArray(p) ? p : [] } catch { return [] }
 }
 
+/** Revalidate task authority at the point a repository write is about to execute. */
+async function hasOwnedInProgressTask(agentId: string, taskId: string): Promise<boolean> {
+  try {
+    const task = await one(
+      `SELECT id FROM agent_tasks
+        WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $2
+        LIMIT 1`,
+      [taskId, agentId]
+    )
+    return Boolean(task)
+  } catch {
+    return false
+  }
+}
+
 /** Built-in http_fetch tool when the agent has x402 enabled. */
 const DELEGATE_TOOL = {
   type: 'function' as const,
@@ -478,17 +493,7 @@ async function runAgentInner(
   // fail closed, which keeps writes disabled until the task spine is actually migrated.
   let canWrite = false
   if (deps.allowWrite === true && deps.taskId && hasRepoAccess((agent as any).repo_access)) {
-    try {
-      const ownedTask = await one(
-        `SELECT id FROM agent_tasks
-          WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $2
-          LIMIT 1`,
-        [deps.taskId, agent.id]
-      )
-      canWrite = Boolean(ownedTask)
-    } catch {
-      canWrite = false
-    }
+    canWrite = await hasOwnedInProgressTask(agent.id, deps.taskId)
   }
   if (hasRepoAccess((agent as any).repo_access)) tools.push(REPO_TOOL)
   if (canWrite) tools.push(REPO_WRITE_TOOL)
@@ -606,7 +611,14 @@ async function runAgentInner(
                 }).catch(() => null)
               }
             } else if (tc.function.name === 'repo_write' && canWrite) {
-              result = await runRepoWrite(args)
+              // A task may be completed, cancelled or reassigned while the model is deciding
+              // what tool to call. Recheck ownership immediately before the external write.
+              if (!(await hasOwnedInProgressTask(agent.id, deps.taskId ?? ''))) {
+                denied = 'task_write_authority_expired'
+                result = 'repo_write refused: task is no longer owned and in progress'
+              } else {
+                result = await runRepoWrite(args)
+              }
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)
             } else if (tc.function.name === 'http_fetch' && agent.x402_enabled) {
