@@ -1,6 +1,6 @@
 /** Agent CRUD, manual run, run history, and the cron trigger endpoint. */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { query, one } from '../db/index.js'
 import { env } from '../lib/env.js'
 import type { SessionApp } from '../lib/session.js'
@@ -336,7 +336,9 @@ export function registerCronRoute(app: SessionApp): void {
           return c.json({ error: { message: 'job-resolution dispatch is staging-only', type: 'forbidden', code: 403 } }, 403)
         }
         try {
-          const correlationId = `corr_jobres_${randomUUID()}`
+          const correlationId = idem
+            ? `corr_jobres_${createHash('sha256').update(`${opsRun}:${idem}`).digest('hex').slice(0, 32)}`
+            : `corr_jobres_${randomUUID()}`
           const result = await dispatchJob(
             { correlationId, title: input.slice(0, 120), instruction: input.slice(0, 4000) },
             user,
