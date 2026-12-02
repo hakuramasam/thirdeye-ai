@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import './styles.css'
+import { parseEip1193ChainId } from '../../src/lib/security.js'
 
 /* ---------------- types ---------------- */
 export type User = { id: string; wallet: string; role: string }
@@ -112,7 +113,7 @@ function watchProvider(provider: Eip1193Provider, chainId: number) {
   activeProvider = provider
   activeChainId = chainId
   provider.on?.('chainChanged', (hex: string) => {
-    activeChainId = parseInt(hex, 16) || 0
+    activeChainId = parseEip1193ChainId(hex)
     chainListeners.forEach((cb) => cb(activeChainId))
   })
   chainListeners.forEach((cb) => cb(activeChainId))
@@ -123,7 +124,7 @@ export async function signInWith(provider: Eip1193Provider): Promise<{ user: Use
   const address = accounts?.[0]
   if (!address) throw new Error('No account returned by wallet')
   const chainIdHex = (await provider.request({ method: 'eth_chainId' })) as string
-  const chainId = Number.parseInt(chainIdHex, 16)
+  const chainId = parseEip1193ChainId(chainIdHex)
   if (!Number.isSafeInteger(chainId) || !chainById(chainId)) {
     throw new Error('Switch your wallet to Base or Robinhood Chain before signing in')
   }
@@ -202,7 +203,7 @@ export function chainById(chainId: number): SupportedChain | undefined {
 export async function readChainId(provider: Eip1193Provider): Promise<number> {
   try {
     const hex = (await provider.request({ method: 'eth_chainId' })) as string
-    return parseInt(hex, 16) || 0
+    return parseEip1193ChainId(hex)
   } catch { return 0 }
 }
 /** Switch (or add) the wallet to a supported chain. Throws on user rejection. */
