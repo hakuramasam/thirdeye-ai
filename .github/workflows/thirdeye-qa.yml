@@ -1,0 +1,62 @@
+name: Thirdeye QA independent check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  qa:
+    name: thirdeye-qa / independent-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install dependencies
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Validate agent platform contracts
+        id: contracts
+        if: steps.install.outcome == 'success'
+        run: npm run agent:platforms:check
+      - name: Typecheck
+        id: typecheck
+        if: steps.contracts.outcome == 'success'
+        run: npm run typecheck
+      - name: Full test suite
+        id: tests
+        if: steps.typecheck.outcome == 'success'
+        env:
+          DATABASE_URL: ''
+          DATABASE_URL_UNPOOLED: ''
+        run: npm test
+      - name: Create QA-only GitHub App token
+        id: app-token
+        if: always() && secrets.THIRDEYE_QA_APP_ID != '' && secrets.THIRDEYE_QA_APP_PRIVATE_KEY != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-checks: write
+          permission-contents: read
+          permission-pull-requests: read
+      - name: Publish exact-SHA QA evidence
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          CHECK_NAME: thirdeye-qa / independent-review
+          CHECK_CONCLUSION: ${{ job.status == 'success' && steps.tests.outcome == 'success' && steps.typecheck.outcome == 'success' && steps.contracts.outcome == 'success' && steps.install.outcome == 'success' && 'success' || 'failure' }}
+          CHECK_TITLE: Thirdeye QA independent verification
+          CHECK_SUMMARY: Automated contract validation, TypeScript typecheck and complete test suite.
+        run: node scripts/publish-agent-check.mjs
