@@ -336,19 +336,17 @@ export async function advanceJob(taskId: string, output: unknown, ownerAgentId: 
 
     const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
     const artifactId = typeof outputRecord.artifact?.id === 'string' ? outputRecord.artifact.id : null
-    if (typeof outputRecord.runId === 'string' && !artifactId) {
-      throw new StageOrderError('owner_unavailable', `runner task ${row.id} has no persisted artifact; refusing stage completion`)
+    if (!artifactId) {
+      throw new StageOrderError('owner_unavailable', `task ${row.id} has no persisted artifact; refusing stage completion`)
     }
-    if (artifactId) {
-      const persistedArtifact = await q(
-        `SELECT id FROM agent_artifacts
-          WHERE id = $1 AND user_id = (SELECT user_id FROM agents WHERE id = $2)
-            AND task_id = $3 AND pipeline_id = $4 AND stage_id = $5`,
-        [artifactId, accountableOwner, row.id, JOB_RESOLUTION_PIPELINE_ID, stage.id]
-      )
-      if (!persistedArtifact.rows[0]) {
-        throw new StageOrderError('owner_unavailable', `artifact ${artifactId} is not durably bound to task ${row.id}`)
-      }
+    const persistedArtifact = await q(
+      `SELECT id FROM agent_artifacts
+        WHERE id = $1 AND user_id = (SELECT user_id FROM agents WHERE id = $2)
+          AND task_id = $3 AND pipeline_id = $4 AND stage_id = $5`,
+      [artifactId, accountableOwner, row.id, JOB_RESOLUTION_PIPELINE_ID, stage.id]
+    )
+    if (!persistedArtifact.rows[0]) {
+      throw new StageOrderError('owner_unavailable', `artifact ${artifactId} is not durably bound to task ${row.id}`)
     }
     const artifactRefs = artifactId ? JSON.stringify([artifactId]) : null
     const completedResult = {
@@ -580,34 +578,3 @@ export async function dispatchQueuedJobs(limit = 5, deadlineMs = Date.now() + 45
   return outcomes
 }
 
-/**
- * Drive a job from intake to `accept_close`, one stage at a time, handing each stage to `run`.
- *
- * The loop has no stage cursor of its own: it always advances the row it was just given, so the
- * only sequence it can produce is the workflow's. The guard exists to turn a programming error
- * into a refusal instead of an unbounded loop.
- */
-export async function walkJob(input: OpenJobInput, run: (stage: JobStage) => unknown | Promise<unknown>): Promise<WalkResult> {
-  const opened = await openJob(input)
-  const stages: string[] = [opened.stage.id]
-  const rows: AgentTaskRow[] = [opened.task]
-
-  let cursor = opened.task
-  for (;;) {
-    if (stages.length > STAGES.length) {
-      throw new StageOrderError('walk_runaway', `job ${input.correlationId} walked more than ${STAGES.length} stages`)
-    }
-    const stage = getJobStage(cursor.stage_id)
-    if (!stage) throw new StageOrderError('stage_unknown', `task ${cursor.id} names unknown stage "${cursor.stage_id}"`)
-
-    const claimed = await claimTask(cursor.id, stage.owner)
-    if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} could not be claimed by declared owner "${stage.owner}"`)
-    const step = await advanceJob(cursor.id, await run(stage), stage.owner, claimed.claim_token ?? undefined)
-    rows[rows.length - 1] = step.completed
-    if (!step.next) return { correlationId: input.correlationId, stages, rows, completed: true }
-
-    stages.push(step.next.stage.id)
-    rows.push(step.next.task)
-    cursor = step.next.task
-  }
-}
