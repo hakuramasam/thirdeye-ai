@@ -52,12 +52,12 @@ export function resolveMcpHeaders(
   const credentialHeaders = new Set(['authorization', 'x-api-key'])
   if (!srv.auth) {
     if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
-      throw new Error('Credential headers must come from a runtime secret reference')
+      throw new Error('Credential headers must come from the runtime secret reference')
     }
     return Object.keys(headers).length ? headers : undefined
   }
   if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
-    throw new Error('Credential headers must come from a runtime secret reference')
+    throw new Error('Credential headers must come from the runtime secret reference')
   }
 
   const policy = srv.auth.provider === 'agentmail'
