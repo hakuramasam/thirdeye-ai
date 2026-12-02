@@ -126,6 +126,24 @@ describe('settlement integrity', () => {
     assert.ok(row, 'the returned id must match a stored payment')
   })
 
+  it('a confirming duplicate repairs a missing audit event without duplicating it', async () => {
+    const txHash = '0x' + 'bc'.repeat(32)
+    const t = transfer({ tx_hash: txHash })
+    const paymentId = 'pay_' + randomUUID().replace(/-/g, '').slice(0, 18)
+    await query(
+      `INSERT INTO payments (id, intent_id, user_id, chain_id, token, tx_hash, received_by, sender,
+                             raw_amount, decimals, usd_value_micros, status, refusal_code, state, confirmations, observed_block)
+       VALUES ($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,0,'pending_confirmations',NULL,'confirming',3,100)`,
+      [paymentId, owner.id, t.chain_id, t.token, txHash, VAULT, t.from, t.raw_amount, t.decimals]
+    )
+    const replay = await claim({ tx_hash: txHash }, { status: 'pending_confirmations', state: 'confirming', usdMicros: 0 })
+    assert.equal(replay.duplicate, true)
+    assert.equal(replay.paymentId, paymentId)
+    assert.equal((await eventsFor(paymentId, 'confirming')).length, 1, 'retry repairs the missing event')
+    await claim({ tx_hash: txHash }, { status: 'pending_confirmations', state: 'confirming', usdMicros: 0 })
+    assert.equal((await eventsFor(paymentId, 'confirming')).length, 1, 'polling does not append duplicate confirming events')
+  })
+
   it('a duplicate claim does not create a second record', async () => {
     await claim({ tx_hash: '0x' + 'b'.repeat(64) })
     const before = await one(`SELECT count(*)::int AS n FROM payments WHERE user_id = $1`, [owner.id])
@@ -153,6 +171,9 @@ describe('settlement integrity', () => {
       confirmations: 3,
       observedBlock: 100,
     })
+
+    assert.equal((await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])).status, 'open', 'recording a claim must not mark the intent paid before credit')
+    assert.equal((await eventsFor(payment.paymentId, 'confirming')).length, 1, 'the initial confirming event is committed with the payment row')
 
     const rec = await markCredited(payment.paymentId, 5_000_000)
     assert.equal(rec.credited, true)
@@ -493,9 +514,10 @@ describe('settlement integrity', () => {
     assert.equal(result.credited, true)
     assert.equal(result.settled, true)
     assert.equal(result.state, 'credited')
-    const row = await one(`SELECT state, status FROM payments WHERE id = $1`, [payment.paymentId])
+    const row = await one(`SELECT state, status, confirmations FROM payments WHERE id = $1`, [payment.paymentId])
     assert.equal(row.state, 'credited')
     assert.equal(row.status, 'recorded')
+    assert.equal(Number(row.confirmations), 12, 'the validated confirmation depth is persisted with settlement')
     assert.equal((await eventsFor(payment.paymentId, 'credited')).length, 1)
     const ledger = await one(`SELECT count(*)::int AS n FROM ledger WHERE user_id = $1 AND ref = $2`, [owner.id, `base:${txHash}`])
     assert.equal(ledger.n, 1)
@@ -557,6 +579,31 @@ describe('settlement integrity', () => {
     assert.equal(result.destinationConflict, true)
     const row = await one(`SELECT state FROM payments WHERE id = $1`, [payment.paymentId])
     assert.equal(row.state, 'credited', 'a replay cannot move the existing key credit to the account')
+  })
+
+  it('rejects a retry that changes the payment intent destination', async () => {
+    const intentId = 'pin_' + randomUUID().slice(0, 8)
+    await query(
+      `INSERT INTO payment_intents (id, user_id, api_key_id, purpose, expected_usd_micros, expires_at)
+       VALUES ($1,$2,$3,'api_credits',5000000,now() + interval '30 minutes')`,
+      [intentId, owner.id, keyId]
+    )
+    const txHash = '0x' + 'b7'.repeat(32)
+    const payment = await recordPayment({
+      intent: { id: intentId }, userId: owner.id, transfer: transfer({ tx_hash: txHash }),
+      receivedAt: VAULT, usdMicros: 5_000_000, status: 'recorded', refusalCode: null,
+      state: 'confirmed', confirmations: 12, observedBlock: 100,
+    })
+    const mismatched = await creditPaymentDeposit(
+      payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
+      { toKeyId: keyId, intentId: 'pin_wrong_intent', receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
+    )
+    assert.equal(mismatched.credited, false)
+    assert.equal(mismatched.destinationConflict, true)
+    assert.equal(mismatched.reason, 'payment_intent_conflict')
+    assert.equal((await one(`SELECT count(*)::int AS n FROM deposits WHERE tx_hash = $1`, [txHash])).n, 0)
+    const intent = await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])
+    assert.equal(intent.status, 'open', 'a mismatched retry cannot settle the original intent')
   })
 
   it('does not mark a second receiver row credited by reusing the first receiver deposit', async () => {
