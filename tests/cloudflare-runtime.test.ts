@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { runtimeDatabaseUrl, withDatabaseUrl } from '../src/lib/runtime-context.js'
+import { runtimeDatabaseUrl, withDatabaseUrl, resolveWorkerDatabaseBinding } from '../src/lib/runtime-context.js'
 import { env } from '../src/lib/env.js'
 
 describe('Cloudflare request-scoped database binding', () => {
@@ -41,5 +41,43 @@ describe('Cloudflare request-scoped database binding', () => {
 
   it('refuses an empty binding', () => {
     assert.throws(() => withDatabaseUrl('', () => undefined), /binding is empty/)
+  })
+
+  it('selects only the database binding matching APP_ENV', () => {
+    assert.deepEqual(
+      resolveWorkerDatabaseBinding('staging', {
+        STAGING_DB: { connectionString: 'postgres://staging' },
+        PRODUCTION_DB: { connectionString: 'postgres://production' },
+      }),
+      { connectionString: 'postgres://staging', source: 'STAGING_DB' },
+    )
+    assert.deepEqual(
+      resolveWorkerDatabaseBinding('production', {
+        STAGING_DB: { connectionString: 'postgres://staging' },
+        PRODUCTION_DB: { connectionString: 'postgres://production' },
+      }),
+      { connectionString: 'postgres://production', source: 'PRODUCTION_DB' },
+    )
+  })
+
+  it('fails closed instead of falling back across environments or to DATABASE_URL', () => {
+    assert.equal(
+      resolveWorkerDatabaseBinding('staging', {
+        PRODUCTION_DB: { connectionString: 'postgres://production' },
+        DATABASE_URL: 'postgres://legacy',
+      }),
+      null,
+    )
+    assert.equal(
+      resolveWorkerDatabaseBinding('production', {
+        STAGING_DB: { connectionString: 'postgres://staging' },
+        DATABASE_URL: 'postgres://legacy',
+      }),
+      null,
+    )
+    assert.equal(resolveWorkerDatabaseBinding('preview', {
+      STAGING_DB: { connectionString: 'postgres://staging' },
+      PRODUCTION_DB: { connectionString: 'postgres://production' },
+    }), null)
   })
 })
