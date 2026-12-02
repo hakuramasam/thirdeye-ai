@@ -181,7 +181,7 @@ const DOCS_API = `
 <h1>API guide</h1>
 <p class="lead">OpenAI-compatible at the edge, with per-call billing attached to every response.</p>
 <h2>Authentication</h2>
-<p>The OpenAI-compatible <code>/api/v1/*</code> gateway requires a bearer API key in the <code>Authorization</code> header. Dashboard account routes use the wallet-authenticated session cookie; a session cookie is not a substitute for a gateway API key.</p>
+<p>The OpenAI-compatible inference endpoints <code>/api/v1/models</code> and <code>/api/v1/chat/completions</code> require a bearer API key in the <code>Authorization</code> header. Agent registration at <code>/api/v1/agents/register</code> is an explicit exception: it accepts a wallet session or an existing platform key. Dashboard account routes use the wallet-authenticated session cookie.</p>
 <pre><code>GET /api/v1/models
 authorization: Bearer $THIRDEYE_API_KEY</code></pre>
 <h2>Endpoints</h2>
@@ -218,7 +218,7 @@ const DOCS_MCP = `
 <h2>Guards</h2>
 <table><thead><tr><th>Control</th><th>Behaviour</th></tr></thead><tbody>
 <tr><td>Scheme</td><td>HTTP(S) URLs are accepted by the configuration API; HTTPS is strongly preferred.</td></tr>
-<tr><td>Destination</td><td>Private, loopback, link-local and metadata ranges are refused, and the public-destination check runs again after redirects.</td></tr>
+<tr><td>Destination</td><td>Private, loopback, link-local and metadata destinations are refused before connection. Redirect destinations are not independently revalidated by this public guide; configure the final public endpoint directly and do not rely on redirects for safety.</td></tr>
 <tr><td>Reply size</td><td>Capped, so a hostile server cannot exhaust memory.</td></tr>
 <tr><td>Spend</td><td>A paid tool call is bounded by the agent's per-call cap and its allowlist. An unlisted host cannot be paid.</td></tr>
 <tr><td>Steps</td><td>The run has a step cap and a budget cap. A loop stops rather than running until the credit is gone.</td></tr>
@@ -262,7 +262,7 @@ const ROADMAP = `
 </ul>
 <h2>In progress / not yet proven live</h2>
 <ul>
-<li><strong>Deposit finality:</strong> receipt and transfer checks exist, but chain-specific confirmation depth, reorg detection and reconciliation policy are not complete.</li>
+<li><strong>Deposit finality — in progress, not proven complete:</strong> receipt and transfer checks exist, but confirmation-depth enforcement and canonical reorg reconciliation remain unproven; do not treat a detected transfer as final until those controls are verified.</li>
 <li><strong>Production release synchronization:</strong> the latest verified production deployment is behind current main; the current Vercel status check reports an account block.</li>
 <li><strong>Path-based product surfaces:</strong> PR #120 proposes paths as an alternative to secondary subdomains whose DNS verification is controlled by the parent-zone provider.</li>
 <li><strong>Real PostgreSQL integration CI:</strong> PR #122 now has a green run (#544): the existing 516-test verification suite and all 3 PostgreSQL Testcontainers integration tests passed. The PR remains open pending merge, so this is not yet part of main.</li>
