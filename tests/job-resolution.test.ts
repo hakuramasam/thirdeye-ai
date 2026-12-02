@@ -31,13 +31,15 @@ const {
  * produces one completed row per stage in declared order, and a jump is refused rather than
  * quietly accepted.
  *
- * Every row carries a run-scoped correlation prefix and is deleted afterwards, so the file can run
- * twice against a file-backed PGlite directory without inheriting state from the first run.
+ * Every row carries a run-scoped correlation prefix. Artifact fixture agents/users are tracked and
+ * removed in teardown; PGlite uses an isolated memory:// database for each test process.
  */
 describe('PH2-005 job resolution queue', () => {
   const runId = randomUUID()
   const correlationPrefix = `corr_jobres_${runId}_`
   let jobSeq = 0
+  const createdArtifactAgentIds: string[] = []
+  const createdArtifactUserIds: string[] = []
 
   function nextCorrelation(): string {
     jobSeq += 1
@@ -49,13 +51,21 @@ describe('PH2-005 job resolution queue', () => {
     if (!agent) {
       const userId = randomUUID()
       const wallet = `0x${randomUUID().replace(/-/g, '').slice(0, 40)}`
-      await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user') ON CONFLICT DO NOTHING`, [userId, wallet])
-      await query(
+      await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user')`, [userId, wallet])
+      const insertedAgent = await query(
         `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
-         VALUES ($1,$2,$3,'test owner','thirdeye-mock',false,'none',100000,2,'active') ON CONFLICT (id) DO NOTHING`,
+         VALUES ($1,$2,$3,'test owner','thirdeye-mock',false,'none',100000,2,'active')
+         ON CONFLICT (id) DO NOTHING RETURNING id`,
         [ownerId, userId, ownerId]
       )
-      agent = await one(`SELECT user_id FROM agents WHERE id = $1`, [ownerId])
+      if (insertedAgent.rows.length) {
+        createdArtifactAgentIds.push(ownerId)
+        createdArtifactUserIds.push(userId)
+        agent = { user_id: userId }
+      } else {
+        await query(`DELETE FROM users WHERE id = $1`, [userId])
+        agent = await one(`SELECT user_id FROM agents WHERE id = $1`, [ownerId])
+      }
     }
     const id = `art_${randomUUID().replace(/-/g, '').slice(0, 20)}`
     const content = `durable artifact for ${taskId}`
@@ -75,6 +85,8 @@ describe('PH2-005 job resolution queue', () => {
   after(async () => {
     await query(`DELETE FROM agent_artifacts WHERE correlation_id LIKE $1`, [`${correlationPrefix}%`])
     await query(`DELETE FROM agent_tasks WHERE correlation_id LIKE $1`, [`${correlationPrefix}%`])
+    for (const id of createdArtifactAgentIds) await query(`DELETE FROM agents WHERE id = $1`, [id])
+    for (const id of createdArtifactUserIds) await query(`DELETE FROM users WHERE id = $1`, [id])
     const left = (await one(`SELECT count(*)::int AS n FROM agent_tasks WHERE correlation_id LIKE $1`, [
       `${correlationPrefix}%`,
     ])) as { n: number }
