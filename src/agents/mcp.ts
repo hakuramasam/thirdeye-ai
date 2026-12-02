@@ -104,6 +104,15 @@ export function resolveMcpHeaders(
   return headers
 }
 
+/** Authenticated platform transports must fail on redirects so runtime credentials never follow them. */
+export function mcpRequestInit(
+  srv: Pick<McpServerConfig, 'auth'>,
+  headers?: Record<string, string>
+): RequestInit | undefined {
+  if (!headers) return undefined
+  return { headers, ...(srv.auth ? { redirect: 'error' as RequestRedirect } : {}) }
+}
+
 function contentToText(content: any[]): string {
   const parts = (content || [])
     .map((b: any) => (b?.type === 'text' ? b.text : null))
@@ -142,7 +151,7 @@ export async function createMcpTools(
         const allowedTools = srv.allowedTools === undefined ? null : new Set(srv.allowedTools)
         const transport = new StreamableHTTPClientTransport(new URL(srv.url), {
           // Authenticated platform MCP calls must never forward credentials through a redirect.
-          requestInit: headers ? { headers, ...(srv.auth ? { redirect: 'error' as const } : {}) } : undefined,
+          requestInit: mcpRequestInit(srv, headers),
         })
         await client.connect(transport)
         connectedClients.push(client)
