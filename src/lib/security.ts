@@ -119,6 +119,17 @@ export function normalizeSiweText(raw: string): string {
     .replace(/\s+$/, '')
 }
 
+/** Parse an EIP-1193 eth_chainId quantity without accepting prefixes, suffixes or overflow. */
+export function parseEip1193ChainId(value: unknown): number {
+  if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) return 0
+  try {
+    const parsed = BigInt(value)
+    return parsed > 0n && parsed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed) : 0
+  } catch {
+    return 0
+  }
+}
+
 /**
  * Recover the EIP-4361 Chain ID field from its canonical position. A matching-looking line in the
  * statement is not a chain binding: require exactly one Version, Chain ID and Nonce field in order.
