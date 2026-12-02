@@ -60,6 +60,7 @@ export type AgentTaskRow = {
   completed_at: string | Date | null
   heartbeat_at?: string | Date | null
   lease_expires_at?: string | Date | null
+  claim_token?: string | null
 }
 
 export type CreateTaskInput = {
@@ -163,17 +164,19 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
 export async function claimTask(id: string, ownerAgentId: string): Promise<AgentTaskRow | null> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'an owner agent id')
+  const claimToken = randomBytes(16).toString('hex')
   return (await one(
     `UPDATE agent_tasks
         SET status = 'in_progress',
             owner_agent_id = $2,
+            claim_token = $3,
             started_at = COALESCE(started_at, now()),
             updated_at = now(),
             heartbeat_at = now(),
             lease_expires_at = now() + interval '5 minutes'
       WHERE id = $1 AND status IN ('queued','blocked')
       RETURNING *`,
-    [taskId, owner]
+    [taskId, owner, claimToken]
   )) as AgentTaskRow | null
 }
 
@@ -184,7 +187,7 @@ export async function claimTask(id: string, ownerAgentId: string): Promise<Agent
  * completed, or failed cannot be marked complete by a late caller. A refusal distinguishes a
  * missing row from a row in the wrong state, because those are different bugs.
  */
-export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[]): Promise<AgentTaskRow> {
+export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[], claimToken?: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const row = (await one(
@@ -196,9 +199,9 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
             updated_at = now(),
             heartbeat_at = NULL,
             lease_expires_at = NULL
-      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND lease_expires_at > now()
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4 AND claim_token = $5 AND lease_expires_at > now()
       RETURNING *`,
-    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner]
+    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner, claimToken ?? null]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'complete')
@@ -213,7 +216,7 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
  * move it back to 'blocked' or 'queued' explicitly, which keeps "who asked for the retry" in the
  * audit trail rather than hidden inside a retry loop.
  */
-export async function failTask(id: string, ownerAgentId: string, error: string): Promise<AgentTaskRow> {
+export async function failTask(id: string, ownerAgentId: string, error: string, claimToken?: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const reason = String(error ?? '').trim() || 'no reason recorded'
@@ -224,10 +227,11 @@ export async function failTask(id: string, ownerAgentId: string, error: string):
             attempt = attempt + 1,
             updated_at = now(),
             heartbeat_at = NULL,
-            lease_expires_at = NULL
-      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3 AND lease_expires_at > now()
+            lease_expires_at = NULL,
+            claim_token = NULL
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3 AND claim_token = $4 AND lease_expires_at > now()
       RETURNING *`,
-    [taskId, reason, owner]
+    [taskId, reason, owner, claimToken ?? null]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'fail')
@@ -239,6 +243,7 @@ export async function failTask(id: string, ownerAgentId: string, error: string):
  */
 export async function claimNextTask(ownerAgentId: string, pipelineId?: string | null): Promise<AgentTaskRow | null> {
   const owner = required(ownerAgentId, 'an owner agent id')
+  const claimToken = randomBytes(16).toString('hex')
   return (await one(
     `WITH candidate AS (
        SELECT id
@@ -254,6 +259,7 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
      UPDATE agent_tasks AS task
         SET status = 'in_progress',
             owner_agent_id = $1,
+            claim_token = $3,
             started_at = COALESCE(task.started_at, now()),
             updated_at = now(),
             heartbeat_at = now(),
@@ -262,7 +268,7 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
       WHERE task.id = candidate.id
         AND task.status IN ('queued','blocked')
       RETURNING task.*`,
-    [owner, pipelineId ?? null]
+    [owner, pipelineId ?? null, claimToken]
   )) as AgentTaskRow | null
 }
 
@@ -270,16 +276,16 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
  * Extend a live task lease. Only the current owner can heartbeat; a stale worker cannot revive an
  * expired lease after recovery has made the task claimable again.
  */
-export async function heartbeatTask(id: string, ownerAgentId: string, leaseMs = 300_000): Promise<AgentTaskRow> {
+export async function heartbeatTask(id: string, ownerAgentId: string, leaseMs = 300_000, claimToken?: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const duration = Math.min(Math.max(Math.floor(leaseMs), 10_000), 600_000)
   const row = await one(
     `UPDATE agent_tasks
         SET heartbeat_at = now(), lease_expires_at = now() + ($3::int * interval '1 millisecond'), updated_at = now()
-      WHERE id = $1 AND owner_agent_id = $2 AND status = 'in_progress' AND lease_expires_at > now()
+      WHERE id = $1 AND owner_agent_id = $2 AND claim_token = $4 AND status = 'in_progress' AND lease_expires_at > now()
       RETURNING *`,
-    [taskId, owner, duration]
+    [taskId, owner, duration, claimToken ?? null]
   ) as AgentTaskRow | null
   if (!row) throw await refusal(taskId, 'not_in_progress', 'heartbeat')
   return row
@@ -299,6 +305,7 @@ export async function recoverExpiredTasks(maxAttempts = 3, pipelineId?: string |
             error = 'lease_expired: worker stopped heartbeating before completion',
             heartbeat_at = NULL,
             lease_expires_at = NULL,
+            claim_token = NULL,
             updated_at = now()
       WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
         AND ($2::text IS NULL OR pipeline_id = $2)
