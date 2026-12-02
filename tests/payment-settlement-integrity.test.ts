@@ -28,6 +28,7 @@ const { migrate, query, one } = await import('../src/db/index.js')
 const { markCredited, markReorged, paymentStateFor, paymentRowFor } = await import('../src/payments/settle.js')
 const { decideSettlement, finalityVerdict, finalityPolicy } = await import('../src/payments/finality.js')
 const { recordPayment } = await import('../src/routes/credits.js')
+const { decideCredit } = await import('../src/lib/creditPolicy.js')
 const { creditDeposit, creditPaymentDeposit } = await import('../src/lib/billing.js')
 
 const CHAIN = 8453
@@ -124,6 +125,23 @@ describe('settlement integrity', () => {
     // And the row that replay addresses is really there, which is what made markCredited a no-op.
     const row = await one(`SELECT id, state FROM payments WHERE id = $1`, [second.paymentId])
     assert.ok(row, 'the returned id must match a stored payment')
+  })
+
+  it('persists a sub-cent stablecoin transfer as a refused zero-value payment', async () => {
+    const txHash = '0x' + 'bc'.repeat(32)
+    const decision = decideCredit({ chainSlug: 'base', token: TOKEN, oracleMicros: 0 })
+    assert.equal(decision.status, 'zero_value')
+    const payment = await recordPayment({
+      intent: null, userId: owner.id, transfer: transfer({ tx_hash: txHash, raw_amount: '9999' }),
+      receivedAt: VAULT, usdMicros: decision.creditMicros, status: 'refused',
+      refusalCode: decision.reason, state: 'rejected', confirmations: 12, observedBlock: 100,
+    })
+    const row = await one(`SELECT status, state, usd_value_micros, raw_amount, refusal_code FROM payments WHERE id = $1`, [payment.paymentId])
+    assert.equal(row.status, 'refused')
+    assert.equal(row.state, 'rejected')
+    assert.equal(Number(row.usd_value_micros), 0)
+    assert.equal(row.raw_amount, '9999')
+    assert.equal(row.refusal_code, 'valued at zero')
   })
 
   it('a confirming duplicate repairs a missing audit event without duplicating it', async () => {
