@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
  */
 process.env.PGLITE_MODE = '1'
 process.env.PGLITE_DIR = 'memory://'
+process.env.APP_ENV = 'test'
 
 const requested = process.argv.slice(2)
 const files = requested.length
@@ -20,7 +21,7 @@ const files = requested.length
 const bin = resolve('node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx')
 const result = spawnSync(bin, ['--test', ...files], {
   stdio: 'inherit',
-  env: { ...process.env, PGLITE_MODE: '1', PGLITE_DIR: 'memory://' },
+  env: { ...process.env, PGLITE_MODE: '1', PGLITE_DIR: 'memory://', APP_ENV: 'test', DATABASE_URL: '', PREVIEW_DATABASE_URL: '' },
   shell: process.platform === 'win32',
 })
 
