@@ -199,7 +199,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>): void {
       const addr = normalized.match(/0x[a-fA-F0-9]{40}/)?.[0]
       const nonce = normalized.match(/Nonce:\s*([A-Za-z0-9_-]+)/i)?.[1]
       const chainId = extractSiweChainId(normalized)
-      if (!addr || !nonce || chainId === null) {
+      if (!addr || !nonce) {
         console.warn('[auth] SIWE parse failed', describeSiweParseFailure(normalized, e))
         await recordSignInDiagnostic({
           outcome: 'rejected',
@@ -210,6 +210,12 @@ export function registerAuthRoutes(app: Hono<AppEnv>): void {
         })
         return c.json(
           { error: { message: 'Invalid SIWE message format.', type: 'invalid_request', code: 400 } },
+          400
+        )
+      }
+      if (chainId === null) {
+        return c.json(
+          { error: { message: 'SIWE message must include a supported chain ID (Base or Robinhood Chain).', type: 'invalid_request', code: 400 } },
           400
         )
       }
