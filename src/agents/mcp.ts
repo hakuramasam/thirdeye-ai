@@ -44,29 +44,35 @@ function mcpPolicy(allowHosts?: string[]) {
  * Credentials are bound to the vendor's official hostname and authentication header so a
  * database-controlled URL cannot exfiltrate a runtime secret to an arbitrary MCP server.
  */
-export function resolveMcpHeaders(
-  srv: McpServerConfig,
-  environment: Record<string, string | undefined> = process.env
-): Record<string, string> | undefined {
-  const headers: Record<string, string> = { ...(srv.headers ?? {}) }
-  const credentialHeaders = new Set(['authorization', 'x-api-key'])
-  if (!srv.auth) {
-    if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
-      throw new Error('Credential headers must come from the runtime secret reference')
-    }
-    return Object.keys(headers).length ? headers : undefined
+type PlatformMcpAuthPolicy = {
+  host: string
+  envName: string
+  header: string
+  format: (value: string) => string
+}
+
+function platformMcpAuthPolicy(provider: unknown): PlatformMcpAuthPolicy {
+  if (provider === 'agentmail') {
+    return { host: 'mcp.agentmail.to', envName: 'AGENTMAIL_API_KEY', header: 'x-api-key', format: (value) => value }
   }
+  if (provider === 'cloudflare') {
+    return { host: 'mcp.cloudflare.com', envName: 'CLOUDFLARE_API_TOKEN', header: 'Authorization', format: (value) => `Bearer ${value}` }
+  }
+  throw new Error(`Unsupported MCP auth provider: ${String(provider)}`)
+}
+
+/** Validate auth binding and credential-header rules at API write time and again at run time. */
+export function validateMcpServerAuthConfig(
+  srv: Pick<McpServerConfig, 'name' | 'url' | 'headers' | 'auth'>
+): void {
+  const headers = srv.headers ?? {}
+  const credentialHeaders = new Set(['authorization', 'x-api-key'])
   if (Object.keys(headers).some((name) => credentialHeaders.has(name.toLowerCase()))) {
     throw new Error('Credential headers must come from the runtime secret reference')
   }
+  if (!srv.auth) return
 
-  const policy = srv.auth.provider === 'agentmail'
-    ? { host: 'mcp.agentmail.to', envName: 'AGENTMAIL_API_KEY', header: 'x-api-key', format: (value: string) => value }
-    : srv.auth.provider === 'cloudflare'
-      ? { host: 'mcp.cloudflare.com', envName: 'CLOUDFLARE_API_TOKEN', header: 'Authorization', format: (value: string) => `Bearer ${value}` }
-      : null
-  if (!policy) throw new Error(`Unsupported MCP auth provider for '${srv.name}'`)
-
+  const policy = platformMcpAuthPolicy((srv.auth as any).provider)
   let url: URL
   try {
     url = new URL(srv.url)
@@ -74,11 +80,24 @@ export function resolveMcpHeaders(
     throw new Error(`MCP auth for '${srv.name}' requires a valid HTTPS URL`)
   }
   if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== policy.host || url.port !== '' || url.pathname !== '/mcp' || url.search || url.hash) {
-    throw new Error(`MCP auth provider '${srv.auth.provider}' is restricted to https://${policy.host}/mcp`)
+    throw new Error(`MCP auth provider '${(srv.auth as any).provider}' is restricted to https://${policy.host}/mcp`)
   }
-  if (Object.keys(headers).some((name) => name.toLowerCase() === policy.header.toLowerCase())) {
-    throw new Error(`MCP auth header '${policy.header}' must come from the runtime secret reference, not agent configuration`)
-  }
+}
+
+/**
+ * Resolve a supported platform credential without persisting it in agent configuration.
+ * Credentials are bound to the vendor's official hostname and authentication header so a
+ * database-controlled URL cannot exfiltrate a runtime secret to an arbitrary MCP server.
+ */
+export function resolveMcpHeaders(
+  srv: McpServerConfig,
+  environment: Record<string, string | undefined> = process.env
+): Record<string, string> | undefined {
+  const headers: Record<string, string> = { ...(srv.headers ?? {}) }
+  validateMcpServerAuthConfig(srv)
+  if (!srv.auth) return Object.keys(headers).length ? headers : undefined
+
+  const policy = platformMcpAuthPolicy(srv.auth.provider)
   const secret = String(environment[policy.envName] ?? '').trim()
   if (!secret) throw new Error(`MCP server '${srv.name}' requires runtime secret ${policy.envName}`)
   headers[policy.header] = policy.format(secret)
