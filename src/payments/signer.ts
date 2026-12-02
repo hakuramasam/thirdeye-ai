@@ -43,6 +43,13 @@ export function signerChainForId(chainId: number): Chain {
   } as Chain
 }
 
+export function signerRpcForId(chainId: number, input: NodeJS.ProcessEnv = process.env): string {
+  const chain = signerChainForId(chainId)
+  if (chainId === 4663) return input.ROBINHOOD_RPC_URL || chain.rpcUrls.default.http[0]
+  if (chainId === 8453) return input.BASE_RPC_URL || chain.rpcUrls.default.http[0]
+  return chain.rpcUrls.default.http[0]
+}
+
 function localSigner(key: string): Signer {
   const account = privateKeyToAccount((key.startsWith('0x') ? key : `0x${key}`) as Hex)
   return {
@@ -51,9 +58,7 @@ function localSigner(key: string): Signer {
     async sendTransaction(args) {
       const { createWalletClient, http } = await import('viem')
       const chain = signerChainForId(args.chainId)
-      const rpcUrl = args.chainId === 8453
-        ? (process.env.BASE_RPC_URL || chain.rpcUrls.default.http[0])
-        : chain.rpcUrls.default.http[0]
+      const rpcUrl = signerRpcForId(args.chainId)
       const client = createWalletClient({ account, chain, transport: http(rpcUrl) })
       return client.sendTransaction({
         to: args.to,
