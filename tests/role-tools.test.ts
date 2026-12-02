@@ -351,7 +351,7 @@ describe('registry', () => {
   it('never returns a token in any handler JSON result', async () => {
     const { fetchImpl } = stubFetch([
       { match: /check-runs$/, body: { total_count: 1, check_runs: [{ name: GITHUB_TOKEN, status: 'completed', conclusion: 'success' }] } },
-      { match: /\/pulls$/, body: { number: 7, html_url: 'https://github.com/o/r/pull/7', draft: false } },
+      { match: /\/pulls$/, body: { number: 7, html_url: `https://github.com/o/r/pull/${VERCEL_TOKEN}`, draft: false } },
       { match: /domains$/, body: { domains: [{ name: VERCEL_TOKEN, verified: true }] } },
     ])
     const { exec } = stubExec(TAP_GREEN)
