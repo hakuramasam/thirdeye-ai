@@ -39,7 +39,7 @@ const TAP_RED = [
 
 const TAP_GREEN = ['ok 1 - one', 'ok 2 - two', '# tests 2', '# pass 2', '# fail 0', '# skipped 0'].join('\n')
 
-type Route = { match: RegExp; status?: number; body?: unknown }
+type Route = { match: RegExp; status?: number; body?: unknown; headers?: Record<string, string> }
 
 /** A fetch stub that records every request and fails loudly on one it did not expect. */
 function stubFetch(routes: Route[]) {
@@ -55,7 +55,7 @@ function stubFetch(routes: Route[]) {
     if (!route) throw new Error(`unexpected request: ${init.method ?? 'GET'} ${url}`)
     return new Response(JSON.stringify(route.body ?? null), {
       status: route.status ?? 200,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(route.headers ?? {}) },
     })
   }
   return { fetchImpl: fn as unknown as typeof fetch, seen }
@@ -81,6 +81,7 @@ function stubExec(stdout: string, opts: { code?: number; stderr?: string } = {})
 const deps = (extra: Partial<RoleToolDeps> = {}): RoleToolDeps => ({
   githubToken: GITHUB_TOKEN,
   vercelToken: VERCEL_TOKEN,
+  githubRepo: 'o/r',
   ...extra,
 })
 
@@ -96,9 +97,13 @@ describe('runTests', () => {
     // The command is npx tsx --test <file>, never a shell string.
     assert.equal(seen.length, 1)
     assert.equal(seen[0].file, 'npx')
-    assert.deepEqual(seen[0].args, ['tsx', '--test', 'tests/role-tools.test.ts'])
+    assert.deepEqual(seen[0].args, ['tsx', '--test', '--test-reporter=tap', 'tests/role-tools.test.ts'])
     assert.equal(seen[0].options.shell, false)
     assert.equal(seen[0].options.timeout, 180_000)
+    assert.equal(seen[0].options.env.APP_ENV, 'test')
+    assert.equal(seen[0].options.env.PGLITE_MODE, '1')
+    assert.equal('DATABASE_URL' in seen[0].options.env, false)
+    assert.equal('GITHUB_TOKEN' in seen[0].options.env, false)
   })
 
   it('marks a green suite ok and runs the whole suite when no files are named', async () => {
@@ -108,7 +113,37 @@ describe('runTests', () => {
     assert.equal(res.ok, true)
     assert.equal(res.pass, 2)
     assert.equal(res.fail, 0)
-    assert.deepEqual(seen[0].args, ['tsx', '--test'])
+    assert.deepEqual(seen[0].args, ['tsx', '--test', '--test-reporter=tap'])
+  })
+
+  it('refuses to execute tests inside a serverless production function', async () => {
+    await assert.rejects(
+      () => runTests({}, deps({ serverless: true })),
+      /disabled in serverless deployments/
+    )
+  })
+
+  it('caps the child process by the remaining invocation budget', async () => {
+    const { exec, seen } = stubExec(TAP_GREEN)
+    const res = await runTests({}, deps({ exec, timeoutMs: 100_000, deadlineMs: Date.now() + 6_000 }))
+    assert.equal(res.ok, true)
+    assert.equal(seen[0].options.timeout, 1_000, 'five seconds are reserved for run finalization')
+  })
+
+  it('refuses to start when the finalization reserve has been reached', async () => {
+    const { exec, seen } = stubExec(TAP_GREEN)
+    await assert.rejects(
+      () => runTests({}, deps({ exec, deadlineMs: Date.now() + 4_000 })),
+      /invocation finalization reserve/
+    )
+    assert.equal(seen.length, 0)
+  })
+
+  it('a TAP failure remains red even if the process exits zero, and a green TAP result remains red on nonzero exit', async () => {
+    const redWithZeroExit = await runTests({}, deps({ exec: stubExec(TAP_RED).exec }))
+    assert.equal(redWithZeroExit.ok, false)
+    const greenWithFailureExit = await runTests({}, deps({ exec: stubExec(TAP_GREEN, { code: 1 }).exec }))
+    assert.equal(greenWithFailureExit.ok, false)
   })
 
   it('rejects an unknown argument key and names it', async () => {
@@ -130,6 +165,7 @@ describe('readCheckRuns', () => {
       {
         match: /commits\/a{40}\/check-runs$/,
         body: {
+          total_count: 2,
           check_runs: [
             { name: 'build', status: 'completed', conclusion: 'success' },
             { name: 'test', status: 'completed', conclusion: 'success' },
@@ -157,6 +193,7 @@ describe('readCheckRuns', () => {
       {
         match: /check-runs$/,
         body: {
+          total_count: 3,
           check_runs: [
             { name: 'build', status: 'completed', conclusion: 'success' },
             { name: 'test', status: 'completed', conclusion: 'failure' },
@@ -168,6 +205,34 @@ describe('readCheckRuns', () => {
     const res = await readCheckRuns({ owner: 'o', repo: 'r', sha: SHA }, deps({ fetch: fetchImpl }))
     assert.equal(res.allGreen, false)
     assert.equal(res.checks.length, 3)
+  })
+
+  it('fails closed on empty check results', async () => {
+    const { fetchImpl } = stubFetch([{ match: /check-runs/, body: { total_count: 0, check_runs: [] } }])
+    const res = await readCheckRuns({ owner: 'o', repo: 'r', sha: SHA }, deps({ fetch: fetchImpl }))
+    assert.equal(res.allGreen, false)
+    assert.equal(res.checks.length, 0)
+  })
+
+  it('fetches every page before deciding allGreen', async () => {
+    const first = Array.from({ length: 100 }, (_, i) => ({ name: `check-${i}`, status: 'completed', conclusion: 'success' }))
+    const { fetchImpl, seen } = stubFetch([
+      { match: /page=1/, body: { total_count: 101, check_runs: first } },
+      { match: /page=2/, body: { total_count: 101, check_runs: [{ name: 'late-failure', status: 'completed', conclusion: 'failure' }] } },
+    ])
+    const res = await readCheckRuns({ owner: 'o', repo: 'r', sha: SHA }, deps({ fetch: fetchImpl }))
+    assert.equal(seen.length, 2)
+    assert.equal(res.checks.length, 101)
+    assert.equal(res.allGreen, false, 'a failing check on a later page must be observed')
+  })
+
+  it('refuses a repository outside the configured project', async () => {
+    const { fetchImpl, seen } = stubFetch([])
+    await assert.rejects(
+      () => readCheckRuns({ owner: 'attacker', repo: 'other', sha: SHA }, deps({ fetch: fetchImpl })),
+      /repository must be the configured o\/r/
+    )
+    assert.equal(seen.length, 0)
   })
 
   it('refuses a sha that is not 40 hex characters', async () => {
@@ -188,6 +253,19 @@ describe('openPullRequest', () => {
     await assert.rejects(
       () => openPullRequest({ owner: 'o', repo: 'r', head: 'main', base: 'main', title: 'x' }, deps({ fetch: fetchImpl })),
       /head and base are both 'main'/
+    )
+    assert.equal(seen.length, 0)
+  })
+
+  it('refuses another repository and a non-string body', async () => {
+    const { fetchImpl, seen } = stubFetch([])
+    await assert.rejects(
+      () => openPullRequest({ owner: 'other', repo: 'repo', head: 'feature', base: 'main', title: 'x' }, deps({ fetch: fetchImpl })),
+      /repository must be the configured o\/r/
+    )
+    await assert.rejects(
+      () => openPullRequest({ owner: 'o', repo: 'r', head: 'feature', base: 'main', title: 'x', body: { injected: true } as any }, deps({ fetch: fetchImpl })),
+      /body.*must be a string/
     )
     assert.equal(seen.length, 0)
   })
@@ -247,6 +325,11 @@ describe('registry', () => {
       ROLE_TOOLS.map((t) => t.name),
       ['run_tests', 'read_check_runs', 'open_pull_request', 'read_deploy_status']
     )
+    const authority = new Map(ROLE_TOOLS.map((tool) => [tool.name, tool.requiresWrite]))
+    assert.equal(authority.get('open_pull_request'), true)
+    assert.equal(authority.get('run_tests'), false)
+    assert.equal(authority.get('read_check_runs'), false)
+    assert.equal(authority.get('read_deploy_status'), false)
     for (const tool of ROLE_TOOLS) {
       assert.equal(typeof tool.description, 'string')
       assert.ok(tool.description.length > 20)
@@ -256,9 +339,9 @@ describe('registry', () => {
 
   it('never returns a token in any handler JSON result', async () => {
     const { fetchImpl } = stubFetch([
-      { match: /check-runs$/, body: { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] } },
+      { match: /check-runs$/, body: { total_count: 1, check_runs: [{ name: GITHUB_TOKEN, status: 'completed', conclusion: 'success' }] } },
       { match: /\/pulls$/, body: { number: 7, html_url: 'https://github.com/o/r/pull/7', draft: false } },
-      { match: /domains$/, body: { domains: [{ name: 'thirdeye.ai', verified: true }] } },
+      { match: /domains$/, body: { domains: [{ name: VERCEL_TOKEN, verified: true }] } },
     ])
     const { exec } = stubExec(TAP_GREEN)
     const shared = deps({ fetch: fetchImpl, exec })
