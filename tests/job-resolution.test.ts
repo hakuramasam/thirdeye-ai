@@ -213,7 +213,7 @@ describe('PH2-005 job resolution queue', () => {
     const walked: string[] = [ids[0]]
     for (let cursor = nextStageId(ids[0]); cursor; cursor = nextStageId(cursor)) walked.push(cursor)
     assert.deepEqual(walked, ids)
-    assert.equal(advanceJob.length, 3, 'advanceJob accepts (taskId, output, ownerAgentId): ownership is explicit and no target-stage argument exists')
+    assert.equal(advanceJob.length, 4, 'advanceJob requires task id, output, owner, and per-claim fencing token; no target-stage argument exists')
 
     assert.throws(
       () => nextStageId('not_a_stage'),
@@ -242,6 +242,7 @@ describe('PH2-005 job resolution queue', () => {
     const rows = await readJob(correlationId)
     assert.equal(rows.length, jobStageIds().length)
     assert.deepEqual(rows.map((row) => row.stage_id), jobStageIds())
+    assert.ok(rows.every((row) => row.title === 'Build a wallet management dashboard'), 'the original job title is carried through every stage')
     assert.match(rows.find((row) => row.stage_id === 'test')!.instruction, /Review PR #132/)
     assert.equal(rows.find((row) => row.stage_id === 'test')!.user_context, 'Review PR #132 at the exact requested revision and report evidence, not assumptions.')
     assert.match(rows.find((row) => row.stage_id === 'challenge')!.instruction, /Review PR #132/)
