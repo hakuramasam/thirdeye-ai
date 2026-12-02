@@ -1,6 +1,6 @@
 import app from './app.js'
 import { dispatchQueuedJobs } from './agents/job-resolution.js'
-import { withDatabaseUrl } from './lib/runtime-context.js'
+import { withDatabaseUrl, resolveWorkerDatabaseBinding } from './lib/runtime-context.js'
 
 type WorkerBindings = {
   APP_ENV?: string
@@ -24,11 +24,12 @@ export default {
   async scheduled(_controller: ScheduledController, env: WorkerBindings, ctx: ExecutionContextLike): Promise<void> {
     // The automated job-resolution runner is staging-only. Production has no scheduled
     // dispatch authority, even if a trigger is accidentally configured in the dashboard.
-    if (env.APP_ENV !== 'staging' || env.THIRDEYE_RUNTIME !== 'cloudflare-worker' || !env.STAGING_DB?.connectionString) {
+    const database = resolveWorkerDatabaseBinding(env.APP_ENV, env as unknown as Record<string, unknown>)
+    if (env.APP_ENV !== 'staging' || env.THIRDEYE_RUNTIME !== 'cloudflare-worker' || database?.source !== 'STAGING_DB') {
       console.warn('[thirdeye] scheduled job-resolution dispatch skipped: staging binding/environment required')
       return
     }
-    const run = withDatabaseUrl(env.STAGING_DB.connectionString, async () => {
+    const run = withDatabaseUrl(database.connectionString, async () => {
       const response = await app.fetch(
         new Request('https://internal.thirdeye-ai/api/livez'),
         env as any,
