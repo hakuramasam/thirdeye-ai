@@ -7,6 +7,8 @@ import { rawAmountToNumber } from '../lib/money.js'
 
 export type VerifyErrorCode =
   | 'not_found'
+  | 'receipt_unavailable'
+  | 'invalid_tx_hash'
   | 'failed_tx'
   | 'unsupported_token'
   | 'wrong_recipient'
@@ -17,6 +19,7 @@ export type VerifyErrorCode =
   | 'deposit_too_large'
   | 'insufficient_confirmations'
   | 'rpc_error'
+  | 'reorg_confirmed'
 
 export type VerifyResult =
   | {
@@ -364,7 +367,7 @@ export async function findIncomingTransfer(params: {
     return { ok: false, code: 'unsupported_chain', message: `Chain ${params.chainId} is not configured` }
   }
   if (!/^0x[0-9a-fA-F]{64}$/.test(params.txHash)) {
-    return { ok: false, code: 'not_found', message: 'tx_hash must be a 32-byte hex hash' }
+    return { ok: false, code: 'invalid_tx_hash', message: 'tx_hash must be a 32-byte hex hash' }
   }
   const receivers = params.receivers.map((r) => String(r || '').toLowerCase()).filter((r) => /^0x[0-9a-f]{40}$/.test(r))
   if (receivers.length === 0) {
@@ -380,7 +383,23 @@ export async function findIncomingTransfer(params: {
     // flaky call mark a real deposit reorged, and the row then refused to credit forever.
     return { ok: false, code: 'rpc_error', message: `Could not read receipt: ${err?.shortMessage || err?.message || 'rpc error'}` }
   }
-  if (!receipt) return { ok: false, code: 'not_found', message: 'Transaction not found on this chain' }
+  if (!receipt) {
+    // A null receipt alone is retryable. Only report a reorg when the transaction still exposes
+    // its former inclusion block and that block hash disagrees with the canonical block at the
+    // same height. A missing tx or a pending tx is not independent reorg evidence.
+    try {
+      const tx: any = await client.request({ method: 'eth_getTransactionByHash', params: [params.txHash as `0x${string}`] } as any)
+      if (tx?.blockNumber && tx?.blockHash) {
+        const canonical: any = await client.request({ method: 'eth_getBlockByNumber', params: [tx.blockNumber, false] } as any)
+        if (canonical?.hash && String(canonical.hash).toLowerCase() !== String(tx.blockHash).toLowerCase()) {
+          return { ok: false, code: 'reorg_confirmed', message: 'Transaction inclusion is no longer canonical; payment requires reconciliation.' }
+        }
+      }
+    } catch {
+      // Failure to obtain independent canonical evidence leaves the result retryable.
+    }
+    return { ok: false, code: 'receipt_unavailable', message: 'Transaction receipt is not available yet; try again shortly.' }
+  }
   if (!(receipt.status === '0x1' || receipt.status === 1 || receipt.status === true)) {
     return { ok: false, code: 'failed_tx', message: 'Transaction did not succeed' }
   }
@@ -439,6 +458,9 @@ export async function findIncomingTransfer(params: {
   candidates.sort((a, b) => (b.value > a.value ? 1 : b.value < a.value ? -1 : 0))
   const pick = candidates[0]
   const registeredToken = chainConfig.tokens.find((t) => t.address.toLowerCase() === pick.token)
+  if (pick.token === NATIVE_SENTINEL && !chainConfig.nativeToken) {
+    return { ok: false, code: 'unsupported_token', message: 'Native coin valuation is not configured for this chain.' }
+  }
 
   // ETH and BNB are both 18 decimals and have no contract to ask.
   let decimals = registeredToken?.decimals ?? (pick.token === NATIVE_SENTINEL ? 18 : undefined)
@@ -468,12 +490,72 @@ export async function findIncomingTransfer(params: {
       to: pick.to,
       raw_amount: pick.value.toString(),
       decimals,
-      registered: Boolean(registeredToken),
+      registered: Boolean(registeredToken || (pick.token === NATIVE_SENTINEL && chainConfig.nativeToken)),
       block_number: Number(receipt.blockNumber ?? 0),
       confirmations: finality.confirmations,
       required_confirmations: finality.required,
     },
     finality,
+  }
+}
+
+/**
+ * Value the exact transfer already selected by findIncomingTransfer. This prevents a second
+ * receipt scan from selecting a different log when a transaction contains multiple deposits.
+ */
+export async function valueIncomingTransfer(
+  transfer: IncomingTransfer,
+  priceProvider: typeof getTokenPriceUsd = getTokenPriceUsd
+): Promise<VerifyResult> {
+  const chainConfig = CHAINS.find((candidate) => candidate.chainId === transfer.chain_id)
+  if (!chainConfig) return { ok: false, code: 'unsupported_token', message: 'Unsupported payment chain.' }
+  const isNative = transfer.token.toLowerCase() === '0x0000000000000000000000000000000000000000'
+  const tokenConfig = isNative
+    ? chainConfig.nativeToken
+    : chainConfig.tokens.find((candidate) => candidate.address.toLowerCase() === transfer.token.toLowerCase())
+  if (!tokenConfig) return { ok: false, code: 'unsupported_token', message: 'Token is not supported on this chain.' }
+  let rawAmount: bigint
+  try {
+    rawAmount = BigInt(transfer.raw_amount)
+  } catch {
+    return { ok: false, code: 'zero_amount', message: 'Transfer amount is invalid.' }
+  }
+  if (rawAmount <= 0n) return { ok: false, code: 'zero_amount', message: 'Transfer amount must be positive.' }
+  if (!tokenConfig.oracle) {
+    const amountMicros = (rawAmount * 1_000_000n) / (10n ** BigInt(tokenConfig.decimals))
+    // Preserve an auditable refused payment for sub-cent stablecoin transfers: zero valuation
+    // flows through decideCredit and recordPayment instead of disappearing before persistence.
+    if (amountMicros < 10_000n) return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: 0 }
+    if (amountMicros > BigInt(Number.MAX_SAFE_INTEGER)) return { ok: false, code: 'deposit_too_large', message: 'Deposit value exceeds the supported accounting range.' }
+    return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: Number(amountMicros) }
+  }
+  try {
+    const quote = await priceProvider(tokenConfig)
+    if (!quote) return { ok: false, code: 'price_unavailable', message: `No live price for ${tokenConfig.symbol}. This deposit cannot be valued right now.` }
+    const floor = Number(tokenConfig.oracle.minLiquidityUsd ?? 0)
+    if (!quote.policy && quote.liquidityUsd < floor) {
+      return { ok: false, code: 'liquidity_too_low', message: `${tokenConfig.symbol} market liquidity is below the ${floor} USD floor.` }
+    }
+    const tokenAmount = rawAmountToNumber(rawAmount, tokenConfig.decimals)
+    const netUsd = tokenAmount * quote.priceUsd * (1 - tokenConfig.oracle.haircutBps / 10_000)
+    if (netUsd > tokenConfig.oracle.maxDepositUsd) {
+      return { ok: false, code: 'deposit_too_large', message: `Deposit exceeds the ${tokenConfig.oracle.maxDepositUsd} USD cap for ${tokenConfig.symbol}.` }
+    }
+    if (netUsd < 0.01) return { ok: true, token: transfer.token.toLowerCase(), raw_amount: rawAmount.toString(), amount_usd_micros: 0, price_usd: quote.priceUsd, haircut_bps: tokenConfig.oracle.haircutBps, bonus_bps: Number(tokenConfig.oracle.bonusBps ?? 0), base_usd: netUsd }
+    const bonusBps = Number(tokenConfig.oracle.bonusBps ?? 0)
+    const amount = Math.floor(netUsd * (1 + bonusBps / 10_000) * 1_000_000)
+    return {
+      ok: true,
+      token: transfer.token.toLowerCase(),
+      raw_amount: rawAmount.toString(),
+      amount_usd_micros: amount,
+      price_usd: quote.priceUsd,
+      haircut_bps: tokenConfig.oracle.haircutBps,
+      bonus_bps: bonusBps,
+      base_usd: netUsd,
+    }
+  } catch (error: any) {
+    return { ok: false, code: 'rpc_error', message: error?.shortMessage || error?.message || 'Deposit valuation failed; retry shortly.' }
   }
 }
 
