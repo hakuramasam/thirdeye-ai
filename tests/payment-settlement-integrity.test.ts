@@ -503,7 +503,7 @@ describe('settlement integrity', () => {
   })
   it('moves the deposit, payment state and credited audit event in one transaction', async () => {
     const txHash = '0x' + 'b1'.repeat(32)
-    const payment = await claim({ tx_hash: txHash })
+    const payment = await claim({ tx_hash: txHash }, { confirmations: 3 })
     const result = await creditPaymentDeposit(
       payment.paymentId,
       owner.id,
@@ -602,8 +602,16 @@ describe('settlement integrity', () => {
     assert.equal(mismatched.destinationConflict, true)
     assert.equal(mismatched.reason, 'payment_intent_conflict')
     assert.equal((await one(`SELECT count(*)::int AS n FROM deposits WHERE tx_hash = $1`, [txHash])).n, 0)
-    const intent = await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])
-    assert.equal(intent.status, 'open', 'a mismatched retry cannot settle the original intent')
+    const intentBefore = await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])
+    assert.equal(intentBefore.status, 'open', 'a mismatched retry cannot settle the original intent')
+
+    const correct = await creditPaymentDeposit(
+      payment.paymentId, owner.id, 5_000_000, { chain: 'base', txHash, token: TOKEN },
+      { toKeyId: keyId, intentId, receivedBy: VAULT, confirmations: 12, requiredConfirmations: 10 }
+    )
+    assert.equal(correct.credited, true)
+    const intentAfter = await one(`SELECT status FROM payment_intents WHERE id = $1`, [intentId])
+    assert.equal(intentAfter.status, 'paid', 'the original intent is settled only in the successful credit transaction')
   })
 
   it('does not mark a second receiver row credited by reusing the first receiver deposit', async () => {
