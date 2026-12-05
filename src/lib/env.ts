@@ -82,6 +82,27 @@ export const env = {
     return m
   })(),
 
+  /** Key pools per provider: PROV_<NAME>_API_KEYS (comma separated). Spread traffic across accounts. */
+  providerKeyPools: (() => {
+    const m: Record<string, string[]> = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      const mm = /^PROV_([A-Z0-9]+)_API_KEYS$/.exec(k)
+      if (mm && v) m[mm[1].toLowerCase()] = v.split(',').map((x) => x.trim()).filter(Boolean)
+    }
+    return m
+  })(),
+
+  /** Per-key RPM quota for a provider pool: PROV_<NAME>_RPM. Unset means no local quota. */
+  providerKeyRpm: (() => {
+    const m: Record<string, number> = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      const mm = /^PROV_([A-Z0-9]+)_RPM$/.exec(k)
+      const n = Number(v)
+      if (mm && v && Number.isFinite(n) && n > 0) m[mm[1].toLowerCase()] = Math.floor(n)
+    }
+    return m
+  })(),
+
   agentWalletKey: process.env.AGENT_WALLET_PRIVATE_KEY || '',
 
   /** Telegram community bot (optional) */

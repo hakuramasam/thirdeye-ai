@@ -4,6 +4,7 @@ import type { AppEnv } from '../lib/types.js'
 import type { Context } from 'hono'
 import { invalidateModelCache } from '../providers/index.js'
 import { assertPublicUrl } from '../lib/ssrf.js'
+import { providerKeyPool } from '../lib/keypool.js'
 import { one } from '../db/index.js'
 import { env } from '../lib/env.js'
 import { summarize, loadRates } from '../lib/reconcile.js'
@@ -414,5 +415,23 @@ export function registerAdminRoutes(app: SessionApp) {
     if (!row) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
     invalidateModelCache()
     return c.json({ ok: true, model })
+  })
+
+  /**
+   * GET /api/admin/provider-keys — the shape of every platform key pool: provider name, pool
+   * size and per-key RPM quota. Deliberately no key material, not even a prefix.
+   */
+  app.get('/api/admin/provider-keys', async (c) => {
+    if (c.req.header('x-master-key') !== env.masterKey) return c.json({ error: { message: 'Forbidden', type: 'auth', code: 403 } }, 403)
+    const names = new Set<string>([
+      ...Object.keys(env.providerKeys),
+      ...Object.keys(env.providerKeyPools),
+    ])
+    const providers = [...names].sort().map((name) => ({
+      provider: name,
+      pool_size: providerKeyPool(name).length,
+      rpm_per_key: env.providerKeyRpm[name] ?? null,
+    }))
+    return c.json({ providers })
   })
 }
