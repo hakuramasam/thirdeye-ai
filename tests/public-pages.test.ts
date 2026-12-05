@@ -133,16 +133,20 @@ function png(path: string) {
   return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), depth: b[24], colorType: b[25] }
 }
 
+// www is the canonical public address as of 2026-12-05; the fs.kg apex cannot hold a certificate
+// because no apex CNAME or ALIAS can be created on the zone.
+const CANONICAL = 'https://www.thirdeyeai.fs.kg'
+
 test('every public page carries a complete, real social and icon head', async () => {
   await migrate()
   const a = app()
   for (const path of PATHS) {
     const body = await (await a.request(path)).text()
     assert.ok(body.includes('content="summary_large_image"'), `${path} should declare a large social card`)
-    assert.ok(body.includes('https://thirdeyeai.fs.kg/og.png'), `${path} should point og:image at the shipped card`)
+    assert.ok(body.includes(`${CANONICAL}/og.png`), `${path} should point og:image at the shipped card`)
     assert.ok(body.includes('rel="icon"'), `${path} should link a favicon`)
     assert.ok(body.includes('rel="manifest"'), `${path} should link the web manifest`)
-    assert.ok(body.includes(`<link rel="canonical" href="https://thirdeyeai.fs.kg${path}">`), `${path} should be self-canonical`)
+    assert.ok(body.includes(`<link rel="canonical" href="${CANONICAL}${path}">`), `${path} should be self-canonical`)
     // every root-relative asset the head references must exist on disk
     for (const [, href] of body.matchAll(/(?:href|src|content)="\/([^"]+\.(?:png|ico|svg|webmanifest))"/g)) {
       assert.ok(existsSync(join(PUBLIC, href)), `${path} references /${href}, which is not in web/public`)
