@@ -230,17 +230,36 @@ export async function connectWalletConnect(): Promise<Eip1193Provider> {
   const { EthereumProvider } = await import('@walletconnect/ethereum-provider')
   const provider = await EthereumProvider.init({
     projectId,
+    // Base only, and deliberately no optionalChains. Asking a mobile wallet for Robinhood Chain
+    // (4663) put an eip155 namespace in the proposal that WalletConnect has no chain record for,
+    // and the settle came back MISSING_OR_INVALID (reason code 5) instead of a session. Base is the
+    // rail that matters here: credits are USDC on Base. Robinhood Chain is still reachable after
+    // connecting through switchToChain, which calls wallet_addEthereumChain with the chain params
+    // below, so nothing is lost except a chain the wallet would have had to be taught anyway.
     chains: [8453],
-    optionalChains: [4663],
+    rpcMap: {
+      8453: 'https://mainnet.base.org',
+      4663: 'https://rpc.mainnet.chain.robinhood.com',
+    },
     showQrModal: true,
     metadata: {
       name: 'Thirdeye AI',
       description: 'OpenAI-compatible AI gateway with USDC prepaid credits',
       url: typeof location !== 'undefined' ? location.origin : 'https://www.thirdeyeai.fs.kg',
-      icons: [],
+      // Wallets render this in the connection prompt. An empty array left some of them with
+      // nothing to show and no way to tell the requester apart from any other dapp.
+      icons: ['https://www.thirdeyeai.fs.kg/brand/token-avatar-512.png'],
     },
   })
-  await provider.connect()
+  try {
+    await provider.connect()
+  } catch (e: any) {
+    // A bare "Missing or invalid." is WalletConnect's reason code 5 and says nothing about which
+    // part of the proposal was refused, so surface the code and keep the original text for support.
+    const code = e?.code ?? e?.cause?.code
+    const text = e?.message || 'WalletConnect could not complete the session'
+    throw new Error(code ? `${text} (code ${code})` : text)
+  }
   return provider as unknown as Eip1193Provider
 }
 

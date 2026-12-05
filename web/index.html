@@ -36,11 +36,10 @@
   </head>
   <body>
     <div id="root"></div>
-    <!-- Vercel Web Analytics. Cookieless and first-party, so no consent banner is needed.
-         Served by the platform at this path; it records a pageview for the app shell. -->
-    <!-- Documented HTML integration: queue calls made before the script loads. -->
-    <script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};</script>
-    <script defer src="/_vercel/insights/script.js"></script>
+    <!-- Cloudflare Web Analytics. Cookieless, so no consent banner is needed. This replaced the
+         Vercel insights tag, which on Cloudflare returned the SPA shell as text/html and threw a
+         SyntaxError on every load instead of collecting anything. -->
+    <script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "b7ef03a057be45ca91044c654a971840"}'></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

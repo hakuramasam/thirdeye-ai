@@ -286,39 +286,43 @@ test('a failing ledger query renders a stated failure rather than an empty table
 
 // Analytics is one script tag served by the platform. It is easy to lose in a shell rewrite and
 // nothing else would notice, so the server-rendered shell asserts it is present.
-test('every public page carries the Vercel Analytics script', async () => {
-  for (const path of ['/status', '/docs', '/team', '/whitepaper']) {
-    const body = await (await app().request(path)).text()
-    // Both halves of Vercel's documented HTML integration: the queue bootstrap, then the script.
-    assert.match(body, /window\.va=window\.va\|\|function/, `${path} should bootstrap the analytics queue`)
-    assert.match(body, /<script defer src="\/_vercel\/insights\/script\.js"><\/script>/, `${path} should load analytics`)
-  }
-})
-
-// Speed Insights measures Core Web Vitals, so it has to be present on both shells: the marketing
-// pages served as HTML here, and the app served from web/index.html.
-test('every public page carries the Vercel Speed Insights script', async () => {
-  // The app at / is served from web/index.html, not this shell, and is covered by the next test.
+test('every public page carries the Cloudflare Web Analytics beacon', async () => {
   for (const path of ['/status', '/docs', '/team', '/whitepaper', '/contact', '/platform']) {
     const body = await (await app().request(path)).text()
-    assert.match(body, /window\.si=window\.si\|\|function/, `${path} should bootstrap the vitals queue`)
     assert.match(
       body,
-      /<script defer src="\/_vercel\/speed-insights\/script\.js"><\/script>/,
-      `${path} should load Speed Insights`
+      /<script defer src='https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js' data-cf-beacon='\{"token": "[a-f0-9]{32}"\}'><\/script>/,
+      `${path} should load the Cloudflare beacon with a 32-char token`
+    )
+    // Exactly one, on every page: two beacons would double every pageview.
+    assert.equal(
+      (body.match(/cloudflareinsights\.com\/beacon\.min\.js/g) || []).length,
+      1,
+      `${path} should load the beacon exactly once`
     )
   }
 })
 
-test('the app collects vitals once, from the bundle rather than a second tag', async () => {
-  // Imported here: a top-level binding would collide with the one this file already creates.
+// The Vercel tags were not merely unused on Cloudflare, they were actively broken: every
+// /_vercel/insights path returned the SPA shell as text/html, so the browser parsed HTML as
+// JavaScript and threw a SyntaxError on each load. These assertions keep the dead paths from
+// creeping back into either shell.
+test('neither shell loads a Vercel analytics script', async () => {
   const { readFileSync } = await import('node:fs')
-  // Two collectors would double every measurement, and the package's own script carries a
-  // data-sdkn marker the plain tag does not, so Vercel cannot dedupe them for us.
-  const shell = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8')
-  assert.equal(shell.includes('speed-insights'), false, 'web/index.html must not tag the vitals script')
+  const shells: [string, string][] = [
+    ['web/index.html', readFileSync(new URL('../web/index.html', import.meta.url), 'utf8')],
+    ['src/routes/public.ts', readFileSync(new URL('../src/routes/public.ts', import.meta.url), 'utf8')],
+  ]
+  for (const [name, body] of shells) {
+    assert.equal(body.includes('_vercel/insights'), false, `${name} must not load the Vercel insights script`)
+    assert.equal(body.includes('_vercel/speed-insights'), false, `${name} must not load Vercel Speed Insights`)
+    assert.equal(body.includes('window.va='), false, `${name} must not bootstrap the Vercel queue`)
+    assert.equal(body.includes('window.si='), false, `${name} must not bootstrap the vitals queue`)
+  }
 
+  // The app itself must not pull the package back in through the bundle either.
   const entry = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8')
-  assert.match(entry, /from '@vercel\/speed-insights'/, 'the app should use the documented package entry')
-  assert.match(entry, /injectSpeedInsights\(\)/, 'the app must actually inject it')
+  assert.equal(entry.includes('@vercel/speed-insights'), false, 'the app must not import the Vercel package')
+  assert.equal(entry.includes('injectSpeedInsights'), false, 'the app must not inject a second collector')
 })
+
