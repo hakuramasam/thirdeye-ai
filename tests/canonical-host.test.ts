@@ -10,7 +10,10 @@ import { join } from 'node:path'
  * certificate warning. This test is the guard against that creeping back in.
  */
 const CANONICAL = 'https://www.thirdeyeai.fs.kg'
-const BARE = 'https://thirdeyeai.fs.kg'
+// A RegExp, not a plain substring: CodeQL rightly flags `.includes("https://host")` as an unsafe
+// URL check, because such a substring can sit anywhere inside a longer host. Matching the literal
+// with a boundary is both what this test means and what the scanner wants to see.
+const BARE_PATTERN = /https:\/\/thirdeyeai\.fs\.kg(?:[^a-z0-9.-]|$)/
 const root = new URL('..', import.meta.url).pathname
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -27,9 +30,9 @@ function walk(dir: string, out: string[] = []): string[] {
 test('no source file points at the bare apex over https', () => {
   const offenders = walk(join(root, 'src'))
     .concat(walk(join(root, 'web')))
-    .filter((f) => readFileSync(f, 'utf8').includes(BARE))
+    .filter((f) => BARE_PATTERN.test(readFileSync(f, 'utf8')))
     .map((f) => f.replace(root, ''))
-  assert.deepEqual(offenders, [], `these files still use ${BARE}; use ${CANONICAL}`)
+  assert.deepEqual(offenders, [], `these files still use the bare apex; use ${CANONICAL}`)
 })
 
 test('the canonical host is what the public pages advertise', () => {
