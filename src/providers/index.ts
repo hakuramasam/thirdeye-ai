@@ -1,5 +1,6 @@
 import { one } from '../db/index.js'
 import { decryptSecret, env } from '../lib/env.js'
+import { pickProviderKey } from '../lib/keypool.js'
 import type { ModelRow } from '../lib/pricing.js'
 import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
@@ -123,8 +124,21 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
     if (model.provider === 'mock') {
       apiKey = ''
     } else {
-      apiKey = env.providerKeys[providerName] || ''
-      if (!apiKey) {
+      const pick = await pickProviderKey(providerName)
+      if (!pick.ok) {
+        if (pick.reason === 'exhausted') {
+          throw new UpstreamError(
+            `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+            429,
+            {
+              error: {
+                message: `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+                type: 'rate_limit',
+                code: 429,
+              },
+            }
+          )
+        }
         throw new UpstreamError(
           `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
           402,
@@ -137,6 +151,7 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
           }
         )
       }
+      apiKey = pick.key
     }
   }
 
