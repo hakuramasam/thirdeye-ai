@@ -22,11 +22,35 @@ async function getPglite(): Promise<any> {
   return pglite
 }
 
+/**
+ * True when this code is running inside a Cloudflare Worker.
+ *
+ * Workers expose this exact userAgent string. It matters here because `pg` opens a raw TCP socket,
+ * and Workers do not have one: the runtime emulates it over a connect() shim that is slow and
+ * occasionally just stalls. That is what produced the intermittent
+ * `database: {ok: false, error: "timeout"}` at the 2000ms mark on /api/healthz while the database
+ * itself was perfectly healthy.
+ */
+export function isCloudflareWorkers(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'
+}
+
 async function getPool(): Promise<any> {
   if (!pgPool) {
-    const pgMod: any = await import('pg')
-    const pg = pgMod.default ?? pgMod
-    pgPool = new pg.Pool({ connectionString: env.databaseUrl, max: 5 })
+    if (isCloudflareWorkers()) {
+      // Neon's driver speaks the Postgres wire protocol over a WebSocket, which Workers support
+      // natively. Unlike the HTTP driver it keeps a real session, so BEGIN/COMMIT in tx() still
+      // means what it says: billing debits and job resolution depend on that atomicity.
+      const { Pool, neonConfig } = await import('@neondatabase/serverless')
+      // The WebSocket constructor is a NeonConfig setting, not a Pool option: without it the driver
+      // has no transport at all under Workers, which is why it must be assigned before the Pool.
+      neonConfig.webSocketConstructor = (globalThis as any).WebSocket
+      pgPool = new Pool({ connectionString: env.databaseUrl })
+    } else {
+      const pgMod: any = await import('pg')
+      const pg = pgMod.default ?? pgMod
+      pgPool = new pg.Pool({ connectionString: env.databaseUrl, max: 5 })
+    }
   }
   return pgPool
 }
