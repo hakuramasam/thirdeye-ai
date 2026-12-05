@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "status": "proposed_not_provisioned",
+  "provider": "github_app",
+  "repository": "hakuramasam/thirdeye-ai",
+  "identity_model": "one dedicated GitHub App registration and generated bot actor per agent; never shared human credentials",
+  "token_policy": {
+    "type": "installation_access_token",
+    "lifetime": "short-lived",
+    "minting": "server-side only",
+    "storage": "private key in dedicated secret store; never in repository, prompts, logs, or agent artifacts"
+  },
+  "defaults": {
+    "metadata": "read",
+    "contents": "read",
+    "pull_requests": "read",
+    "checks": "read",
+    "issues": "none",
+    "actions": "none",
+    "deployments": "none"
+  },
+  "agents": [
+    {
+      "agent_id": "tdt_hermes",
+      "app_slug": "thirdeye-hermes",
+      "kind": "orchestrator",
+      "permission_profile": "read-only",
+      "guardrail": "Coordinate through task/artifact APIs; cannot approve, merge, administer apps, or grant permissions."
+    },
+    {
+      "agent_id": "tdt_architect",
+      "app_slug": "thirdeye-architect",
+      "kind": "architect",
+      "permission_profile": "read-only",
+      "guardrail": "Inspect repository and propose architecture; no direct repository writes."
+    },
+    {
+      "agent_id": "tdt_product",
+      "app_slug": "thirdeye-product",
+      "kind": "product",
+      "permission_profile": "read-only",
+      "guardrail": "Read project context and issues; no direct repository writes."
+    },
+    {
+      "agent_id": "tdt_frontend",
+      "app_slug": "thirdeye-frontend",
+      "kind": "builder",
+      "permission_profile": "write",
+      "guardrail": "Write only through task-scoped branch workflow; no merge or release."
+    },
+    {
+      "agent_id": "tdt_backend",
+      "app_slug": "thirdeye-backend",
+      "kind": "builder",
+      "permission_profile": "write",
+      "guardrail": "Write only through task-scoped branch workflow; no merge or release."
+    },
+    {
+      "agent_id": "tdt_intelligence",
+      "app_slug": "thirdeye-intelligence",
+      "kind": "builder",
+      "permission_profile": "write",
+      "guardrail": "Write only through task-scoped branch workflow; no merge or release."
+    },
+    {
+      "agent_id": "tdt_agent-engineer",
+      "app_slug": "thirdeye-agent-engineer",
+      "kind": "builder",
+      "permission_profile": "write",
+      "guardrail": "Write only through task-scoped branch workflow; no merge or release."
+    },
+    {
+      "agent_id": "tdt_blockchain",
+      "app_slug": "thirdeye-blockchain",
+      "kind": "restricted-builder",
+      "permission_profile": "restricted-builder",
+      "guardrail": "No live money, wallet, signer, billing, settlement, production-secret, or schema authority; owner approval remains mandatory."
+    },
+    {
+      "agent_id": "tdt_sentinel",
+      "app_slug": "thirdeye-sentinel",
+      "kind": "independent-security-reviewer",
+      "permission_profile": "review-check",
+      "guardrail": "Publish a dedicated security check; read-only repository access; cannot author implementation or approve/merge."
+    },
+    {
+      "agent_id": "tdt_qa",
+      "app_slug": "thirdeye-qa",
+      "kind": "independent-test-reviewer",
+      "permission_profile": "review-check",
+      "guardrail": "Publish a dedicated QA check; read-only repository access; cannot author implementation or approve/merge."
+    },
+    {
+      "agent_id": "tdt_devops",
+      "app_slug": "thirdeye-devops",
+      "kind": "release-observer",
+      "permission_profile": "read-only",
+      "guardrail": "Observe CI/deployment metadata; no deployment, environment, secret, or release write permission."
+    },
+    {
+      "agent_id": "tdt_docs",
+      "app_slug": "thirdeye-docs",
+      "kind": "documentation-builder",
+      "permission_profile": "write",
+      "guardrail": "Write documentation through task-scoped branches; no merge or release."
+    }
+  ],
+  "permission_profiles": {
+    "read-only": {
+      "metadata": "read",
+      "contents": "read",
+      "pull_requests": "read",
+      "checks": "read"
+    },
+    "write": {
+      "metadata": "read",
+      "contents": "write",
+      "pull_requests": "write",
+      "checks": "read"
+    },
+    "review-check": {
+      "metadata": "read",
+      "contents": "read",
+      "pull_requests": "read",
+      "checks": "write"
+    },
+    "restricted-builder": {
+      "metadata": "read",
+      "contents": "write",
+      "pull_requests": "write",
+      "checks": "read"
+    }
+  },
+  "invariants": [
+    "Each agent has a distinct GitHub App registration and generated bot actor; never share one App private key across agents.",
+    "QA and SENTINEL are separate App actors and separate check-run producers; neither may be the change author.",
+    "QA and SENTINEL checks bind to the exact full commit SHA and fail if HEAD changes.",
+    "A successful check is evidence, not a GitHub approving review and not owner approval.",
+    "Only a human repository owner may approve merge, merge, change branch protection, install Apps, or change standing permissions.",
+    "No agent identity receives administration, members, secrets, environments, contents administration, or repository ruleset permissions.",
+    "All writes require a durable owner-bound in-progress task and a short-lived task grant; the GitHub App token alone never authorizes a task.",
+    "The platform records agent_id, GitHub App slug, installation id, task id, run id, repository, branch, commit SHA, requested permissions, token issuance time, and action result in an append-only audit event."
+  ],
+  "provisioning": {
+    "required_owner_actions": [
+      "Create/register each GitHub App under the owning GitHub account or organization",
+      "Install each App only on hakuramasam/thirdeye-ai",
+      "Generate and store each App private key in the approved secret store",
+      "Configure webhook signing secret and rotate credentials",
+      "Configure required check names and human-only merge rules"
+    ],
+    "not_done_by_this_change": true
+  }
+}
