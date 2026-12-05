@@ -232,12 +232,22 @@ export async function connectWalletConnect(): Promise<Eip1193Provider> {
     projectId,
     chains: [8453],
     optionalChains: [4663],
+    // The SDK turns both ids into eip155:<id> namespaces. Base is in WalletConnect's chain
+    // registry, Robinhood Chain (4663) is not, and without an rpcMap the modal cannot describe a
+    // chain it has no metadata for, so the proposal fails on that namespace. Supplying the RPC for
+    // both is what makes 4663 a valid optional chain rather than a broken one.
+    rpcMap: {
+      8453: 'https://mainnet.base.org',
+      4663: 'https://rpc.mainnet.chain.robinhood.com',
+    },
     showQrModal: true,
     metadata: {
       name: 'Thirdeye AI',
       description: 'OpenAI-compatible AI gateway with USDC prepaid credits',
       url: typeof location !== 'undefined' ? location.origin : 'https://www.thirdeyeai.fs.kg',
-      icons: [],
+      // Wallets render this in the connection prompt. An empty array left some of them with
+      // nothing to show and no way to tell the requester apart from any other dapp.
+      icons: ['https://www.thirdeyeai.fs.kg/brand/token-avatar-512.png'],
     },
   })
   await provider.connect()
