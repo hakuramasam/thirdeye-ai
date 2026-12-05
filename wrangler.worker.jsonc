@@ -5,5 +5,9 @@
   "name": "thirdeye-ai",
   "main": "src/app.ts",
   "compatibility_date": "2026-11-23",
-  "previews": {}
+  "previews": {},
+  // www.thirdeyeai.fs.kg is the canonical public address. Pages proxies to this Worker, so the Host
+  // the Worker sees is always the workers.dev name; pinning the real one is what lets SIWE ask the
+  // wallet to sign for www.thirdeyeai.fs.kg instead of an address no visitor recognises.
+  "vars": { "SIWE_ALLOWED_DOMAINS": "www.thirdeyeai.fs.kg" }
 }

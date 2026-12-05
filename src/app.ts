@@ -66,7 +66,9 @@ app.get('/api/livez', (c) => c.json(livezBody(dbMode())))
 app.get('/api/healthz', async (c) => {
   // A refused deployment has no database to measure: its fallback would be an in-memory one, and
   // opening it just to report it healthy is the failure mode this refusal exists to prevent.
-  const database = configProblems.length ? null : await probe(Number(process.env.HEALTH_DB_TIMEOUT_MS) || 2000)
+  const database = configProblems.length ? null : // undefined, not 2000: probe() already knows a cold Worker isolate needs a longer budget than a
+  // warm one, and an explicit number here would override that and keep the false timeouts coming.
+  await probe(Number(process.env.HEALTH_DB_TIMEOUT_MS) || undefined)
   return c.json(healthzBody(configProblems, dbMode(), undefined, database))
 })
 
