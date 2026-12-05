@@ -318,24 +318,194 @@ function Agents() {
 }
 
 /* ---------------- models ---------------- */
-function Models() {
-  const [models, setModels] = useState<ModelRow[]>([])
-  useEffect(() => { api('/api/models').then((r) => setModels(r.models)).catch(() => {}) }, [])
+type CatalogRow = {
+  model: string; provider: string; upstream_model: string; base_url: string | null
+  price_in_1m_usd_micros: number; price_out_1m_usd_micros: number
+  enabled: boolean; agent_count: number
+}
+
+type ModelDraft = { price_in: string; price_out: string; upstream_model: string; base_url: string; enabled: boolean }
+
+const emptyAddModel = { model: '', provider: 'openai', upstream_model: '', base_url: '', price_in: '', price_out: '' }
+
+function usdToMicros(v: string): number {
+  return Math.round(Number(v || '0') * 1e6)
+}
+
+function draftFromModel(m: CatalogRow): ModelDraft {
+  return {
+    price_in: String(m.price_in_1m_usd_micros / 1e6),
+    price_out: String(m.price_out_1m_usd_micros / 1e6),
+    upstream_model: m.upstream_model || '',
+    base_url: m.base_url || '',
+    enabled: m.enabled,
+  }
+}
+
+function Models({ user }: { user: { role: string } | null }) {
+  const isAdmin = user?.role === 'admin'
+  const [models, setModels] = useState<CatalogRow[]>([])
+  const [busy, setBusy] = useState(false)
+  const [showAdd, setShowAdd] = useState(false)
+  const [add, setAdd] = useState(emptyAddModel)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState<ModelDraft | null>(null)
+
+  const load = useCallback(() => {
+    if (isAdmin) {
+      api('/api/admin/models').then((r) => setModels(r.models)).catch((e) => toast(String(e.message || e)))
+    } else {
+      api('/api/models').then((r) => setModels(r.models.map((m: any) => ({
+        ...m, upstream_model: '', base_url: null, enabled: true, agent_count: 0,
+      })))).catch(() => {})
+    }
+  }, [isAdmin])
+  useEffect(() => { load() }, [load])
+
+  async function createModel() {
+    setBusy(true)
+    try {
+      await api('/api/admin/models', {
+        method: 'POST',
+        body: JSON.stringify({
+          model: add.model,
+          provider: add.provider,
+          upstream_model: add.upstream_model || add.model,
+          ...(add.base_url ? { base_url: add.base_url } : {}),
+          price_in_1m_usd_micros: usdToMicros(add.price_in),
+          price_out_1m_usd_micros: usdToMicros(add.price_out),
+        }),
+      })
+      toast('Model added')
+      setShowAdd(false); setAdd(emptyAddModel); load()
+    } catch (e: any) { toast(String(e.message || e)) } finally { setBusy(false) }
+  }
+
+  async function saveEdit(m: CatalogRow) {
+    if (!draft) return
+    setBusy(true)
+    try {
+      await api(`/api/admin/models/${encodeURIComponent(m.model)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          upstream_model: draft.upstream_model,
+          base_url: draft.base_url || null,
+          price_in_1m_usd_micros: usdToMicros(draft.price_in),
+          price_out_1m_usd_micros: usdToMicros(draft.price_out),
+          enabled: draft.enabled,
+        }),
+      })
+      toast('Model updated')
+      setEditing(null); setDraft(null); load()
+    } catch (e: any) { toast(String(e.message || e)) } finally { setBusy(false) }
+  }
+
+  async function toggleEnabled(m: CatalogRow) {
+    setBusy(true)
+    try {
+      await api(`/api/admin/models/${encodeURIComponent(m.model)}`, {
+        method: 'PATCH', body: JSON.stringify({ enabled: !m.enabled }),
+      })
+      load()
+    } catch (e: any) { toast(String(e.message || e)) } finally { setBusy(false) }
+  }
+
+  async function removeModel(m: CatalogRow) {
+    if (!window.confirm(`Delete model ${m.model} from the catalog?`)) return
+    setBusy(true)
+    try {
+      await api(`/api/admin/models/${encodeURIComponent(m.model)}`, { method: 'DELETE' })
+      toast('Model deleted'); load()
+    } catch (e: any) { toast(String(e.message || e)) } finally { setBusy(false) }
+  }
+
   return (
     <div className="card">
       <h2>Model catalog</h2>
       <p className="muted small">Brokered calls are charged catalog price + platform margin. BYOK calls are metered at 2%.</p>
+      {isAdmin && (
+        <div style={{ marginBottom: 12 }}>
+          {!showAdd ? (
+            <button className="ghost" onClick={() => setShowAdd(true)}>+ Add model</button>
+          ) : (
+            <div style={{ border: '1px solid var(--line, #ddd)', borderRadius: 8, padding: 12 }}>
+              <div className="row">
+                <div style={{ flex: 2 }}><label>Model id</label><input className="mono" value={add.model} placeholder="gpt-4o-mini" onChange={(e) => setAdd({ ...add, model: e.target.value })} /></div>
+                <div>
+                  <label>Provider</label>
+                  <select value={add.provider} onChange={(e) => setAdd({ ...add, provider: e.target.value })}>
+                    <option value="openai">openai</option>
+                    <option value="anthropic">anthropic</option>
+                    <option value="openai-compatible">openai-compatible</option>
+                    <option value="mock">mock</option>
+                  </select>
+                </div>
+                <div style={{ flex: 2 }}><label>Upstream model</label><input className="mono" value={add.upstream_model} placeholder="defaults to model id" onChange={(e) => setAdd({ ...add, upstream_model: e.target.value })} /></div>
+              </div>
+              <div className="row">
+                <div style={{ flex: 2 }}><label>Base URL (required for openai-compatible)</label><input className="mono" value={add.base_url} placeholder="https://api.groq.com/openai/v1" onChange={(e) => setAdd({ ...add, base_url: e.target.value })} /></div>
+                <div><label>Input price (USD/1M)</label><input value={add.price_in} placeholder="0.15" onChange={(e) => setAdd({ ...add, price_in: e.target.value })} /></div>
+                <div><label>Output price (USD/1M)</label><input value={add.price_out} placeholder="0.60" onChange={(e) => setAdd({ ...add, price_out: e.target.value })} /></div>
+              </div>
+              <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+                <button disabled={busy || !add.model} onClick={createModel}>{busy ? 'Saving...' : 'Add model'}</button>
+                <button className="ghost" onClick={() => { setShowAdd(false); setAdd(emptyAddModel) }}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <table>
-        <thead><tr><th>Model</th><th>Provider</th><th>Input price</th><th>Output price</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Model</th><th>Provider</th><th>Input price</th><th>Output price</th>
+            {isAdmin && <th>Upstream</th>}
+            {isAdmin && <th>Enabled</th>}
+            {isAdmin && <th>Agents</th>}
+            {isAdmin && <th></th>}
+          </tr>
+        </thead>
         <tbody>
-          {models.map((m) => (
-            <tr key={m.model}>
-              <td className="mono">{m.model}</td>
-              <td><span className="pill">{m.provider}</span></td>
-              <td>{'$' + (m.price_in_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
-              <td>{'$' + (m.price_out_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
-            </tr>
-          ))}
+          {models.map((m) => {
+            const isEditing = isAdmin && editing === m.model
+            return (
+              <tr key={m.model} style={isAdmin && !m.enabled ? { opacity: 0.5 } : undefined}>
+                <td className="mono">{m.model}</td>
+                <td><span className="pill">{m.provider}</span></td>
+                {isEditing && draft ? (
+                  <>
+                    <td><input value={draft.price_in} onChange={(e) => setDraft({ ...draft, price_in: e.target.value })} /></td>
+                    <td><input value={draft.price_out} onChange={(e) => setDraft({ ...draft, price_out: e.target.value })} /></td>
+                    <td><input className="mono" value={draft.upstream_model} onChange={(e) => setDraft({ ...draft, upstream_model: e.target.value })} /></td>
+                    <td><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /></td>
+                    <td>{m.agent_count}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button disabled={busy} onClick={() => saveEdit(m)}>{busy ? '...' : 'Save'}</button>
+                        <button className="ghost" onClick={() => { setEditing(null); setDraft(null) }}>Cancel</button>
+                      </div>
+                    </td>
+                  </>
+                ) : (
+                  <>
+                    <td>{'$' + (m.price_in_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
+                    <td>{'$' + (m.price_out_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
+                    {isAdmin && <td className="mono small">{m.base_url ? `${m.upstream_model} @ ${m.base_url}` : m.upstream_model}</td>}
+                    {isAdmin && <td><input type="checkbox" checked={m.enabled} disabled={busy} onChange={() => toggleEnabled(m)} /></td>}
+                    {isAdmin && <td>{m.agent_count}</td>}
+                    {isAdmin && (
+                      <td>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button className="ghost" onClick={() => { setEditing(m.model); setDraft(draftFromModel(m)) }}>Edit</button>
+                          <button className="ghost" disabled={busy || m.agent_count > 0} title={m.agent_count > 0 ? 'Used by agents; disable instead' : ''} onClick={() => removeModel(m)}>Delete</button>
+                        </div>
+                      </td>
+                    )}
+                  </>
+                )}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>

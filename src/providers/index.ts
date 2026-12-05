@@ -85,6 +85,11 @@ export async function getModelRow(modelName: string): Promise<ModelRow | null> {
   return row
 }
 
+/** Drop every cached catalog row, so the next lookup reads fresh prices after an admin mutation. */
+export function invalidateModelCache(): void {
+  modelCache.clear()
+}
+
 export function deriveProviderName(model: ModelRow): string {
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'mock') {
     return model.provider
