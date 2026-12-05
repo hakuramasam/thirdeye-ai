@@ -1,7 +1,9 @@
 {
+  // Cloudflare Pages project. Deployed with: npx wrangler pages deploy --branch=main
+  // The Worker keeps its own config in wrangler.worker.jsonc, because Wrangler refuses to read a
+  // single file that carries both "main" (Worker) and "pages_build_output_dir" (Pages).
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "thirdeye-ai",
-  "main": "src/app.ts",
-  "compatibility_date": "2026-11-23",
-  "previews": {}
+  "pages_build_output_dir": "./web/dist",
+  "compatibility_date": "2026-11-23"
 }
