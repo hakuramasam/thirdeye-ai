@@ -1,5 +1,6 @@
 import { adjustCredit, getBalanceMicros } from '../lib/billing.js'
 import type { SessionApp } from '../lib/session.js'
+import { providerKeyPool } from '../lib/keypool.js'
 import { one } from '../db/index.js'
 import { env } from '../lib/env.js'
 import { summarize, loadRates } from '../lib/reconcile.js'
@@ -201,5 +202,23 @@ export function registerAdminRoutes(app: SessionApp) {
     const raw = Number(c.req.query('hours'))
     const hours = Number.isFinite(raw) && raw > 0 ? raw : 168
     return c.json({ ok: true, ...(await scorecardReport(hours)) })
+  })
+
+  /**
+   * GET /api/admin/provider-keys — the shape of every platform key pool: provider name, pool
+   * size and per-key RPM quota. Deliberately no key material, not even a prefix.
+   */
+  app.get('/api/admin/provider-keys', async (c) => {
+    if (c.req.header('x-master-key') !== env.masterKey) return c.json({ error: { message: 'Forbidden', type: 'auth', code: 403 } }, 403)
+    const names = new Set<string>([
+      ...Object.keys(env.providerKeys),
+      ...Object.keys(env.providerKeyPools),
+    ])
+    const providers = [...names].sort().map((name) => ({
+      provider: name,
+      pool_size: providerKeyPool(name).length,
+      rpm_per_key: env.providerKeyRpm[name] ?? null,
+    }))
+    return c.json({ providers })
   })
 }
