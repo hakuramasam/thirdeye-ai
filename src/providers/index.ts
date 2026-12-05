@@ -65,8 +65,12 @@ export function canonicalModelId(requested: string): string {
   return raw
 }
 
-// 30-second TTL cache for getModelRow
+// 30-second TTL cache for getModelRow. Per process: after an admin mutation this instance sees
+// the change immediately, but other serverless instances keep their copy for up to the TTL.
 const modelCache = new Map<string, { row: ModelRow | null; expiresAt: number }>()
+// Bumped on every invalidation so an in-flight lookup cannot repopulate the cache with a row
+// that was already stale when the query started.
+let cacheGeneration = 0
 
 export async function getModelRow(modelName: string): Promise<ModelRow | null> {
   const now = Date.now()
@@ -78,15 +82,22 @@ export async function getModelRow(modelName: string): Promise<ModelRow | null> {
   // Exact catalogue id wins, so a real model whose name starts with the brand prefix
   // (thirdeye-mock) is never mistaken for an alias. Only then try the stripped form.
   const canonical = canonicalModelId(modelName)
+  const generation = cacheGeneration
   const row =
     (await one('SELECT * FROM models_catalog WHERE model = $1', [modelName])) ??
     (canonical === modelName ? null : await one('SELECT * FROM models_catalog WHERE model = $1', [canonical]))
-  modelCache.set(modelName, { row, expiresAt: now + 30000 })
+  if (generation === cacheGeneration) {
+    modelCache.set(modelName, { row, expiresAt: now + 30000 })
+  }
   return row
 }
 
-/** Drop every cached catalog row, so the next lookup reads fresh prices after an admin mutation. */
+/**
+ * Drop every cached catalog row in THIS process, so the next lookup here reads fresh prices
+ * after an admin mutation. Other serverless instances converge on their next TTL expiry (30s).
+ */
 export function invalidateModelCache(): void {
+  cacheGeneration++
   modelCache.clear()
 }
 

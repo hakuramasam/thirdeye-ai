@@ -324,16 +324,22 @@ type CatalogRow = {
   enabled: boolean; agent_count: number
 }
 
-type ModelDraft = { price_in: string; price_out: string; upstream_model: string; base_url: string; enabled: boolean }
+type ModelDraft = { provider: string; price_in: string; price_out: string; upstream_model: string; base_url: string; enabled: boolean }
 
 const emptyAddModel = { model: '', provider: 'openai', upstream_model: '', base_url: '', price_in: '', price_out: '' }
 
-function usdToMicros(v: string): number {
-  return Math.round(Number(v || '0') * 1e6)
+/** USD-per-1M text to micros, or null when the text is not a valid non-negative number. */
+function parsePriceUsd(v: string): number | null {
+  const trimmed = v.trim()
+  if (!trimmed) return null
+  const usd = Number(trimmed)
+  if (!Number.isFinite(usd) || usd < 0) return null
+  return Math.round(usd * 1e6)
 }
 
 function draftFromModel(m: CatalogRow): ModelDraft {
   return {
+    provider: m.provider,
     price_in: String(m.price_in_1m_usd_micros / 1e6),
     price_out: String(m.price_out_1m_usd_micros / 1e6),
     upstream_model: m.upstream_model || '',
@@ -341,6 +347,8 @@ function draftFromModel(m: CatalogRow): ModelDraft {
     enabled: m.enabled,
   }
 }
+
+const MODEL_PROVIDER_OPTIONS = ['openai', 'anthropic', 'openai-compatible', 'mock']
 
 function Models({ user }: { user: { role: string } | null }) {
   const isAdmin = user?.role === 'admin'
@@ -363,6 +371,12 @@ function Models({ user }: { user: { role: string } | null }) {
   useEffect(() => { load() }, [load])
 
   async function createModel() {
+    const priceIn = parsePriceUsd(add.price_in)
+    const priceOut = parsePriceUsd(add.price_out)
+    if (priceIn === null || priceOut === null) {
+      toast('Input and output prices are required (non-negative numbers, USD per 1M tokens)')
+      return
+    }
     setBusy(true)
     try {
       await api('/api/admin/models', {
@@ -372,8 +386,8 @@ function Models({ user }: { user: { role: string } | null }) {
           provider: add.provider,
           upstream_model: add.upstream_model || add.model,
           ...(add.base_url ? { base_url: add.base_url } : {}),
-          price_in_1m_usd_micros: usdToMicros(add.price_in),
-          price_out_1m_usd_micros: usdToMicros(add.price_out),
+          price_in_1m_usd_micros: priceIn,
+          price_out_1m_usd_micros: priceOut,
         }),
       })
       toast('Model added')
@@ -383,15 +397,22 @@ function Models({ user }: { user: { role: string } | null }) {
 
   async function saveEdit(m: CatalogRow) {
     if (!draft) return
+    const priceIn = parsePriceUsd(draft.price_in)
+    const priceOut = parsePriceUsd(draft.price_out)
+    if (priceIn === null || priceOut === null) {
+      toast('Prices must be non-negative numbers (USD per 1M tokens)')
+      return
+    }
     setBusy(true)
     try {
       await api(`/api/admin/models/${encodeURIComponent(m.model)}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          provider: draft.provider,
           upstream_model: draft.upstream_model,
           base_url: draft.base_url || null,
-          price_in_1m_usd_micros: usdToMicros(draft.price_in),
-          price_out_1m_usd_micros: usdToMicros(draft.price_out),
+          price_in_1m_usd_micros: priceIn,
+          price_out_1m_usd_micros: priceOut,
           enabled: draft.enabled,
         }),
       })
@@ -474,10 +495,18 @@ function Models({ user }: { user: { role: string } | null }) {
                 <td><span className="pill">{m.provider}</span></td>
                 {isEditing && draft ? (
                   <>
+                    <td>
+                      <select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value })}>
+                        {MODEL_PROVIDER_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    </td>
                     <td><input value={draft.price_in} onChange={(e) => setDraft({ ...draft, price_in: e.target.value })} /></td>
                     <td><input value={draft.price_out} onChange={(e) => setDraft({ ...draft, price_out: e.target.value })} /></td>
-                    <td><input className="mono" value={draft.upstream_model} onChange={(e) => setDraft({ ...draft, upstream_model: e.target.value })} /></td>
-                    <td><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /></td>
+                    <td>
+                      <input className="mono" value={draft.upstream_model} onChange={(e) => setDraft({ ...draft, upstream_model: e.target.value })} />
+                      <input className="mono" style={{ marginTop: 4 }} placeholder="https://provider.example/v1" value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
+                    </td>
+                    <td><input type="checkbox" aria-label={`Enable or disable ${m.model}`} checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /></td>
                     <td>{m.agent_count}</td>
                     <td>
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -491,7 +520,7 @@ function Models({ user }: { user: { role: string } | null }) {
                     <td>{'$' + (m.price_in_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
                     <td>{'$' + (m.price_out_1m_usd_micros / 1e6).toFixed(4)}/1M</td>
                     {isAdmin && <td className="mono small">{m.base_url ? `${m.upstream_model} @ ${m.base_url}` : m.upstream_model}</td>}
-                    {isAdmin && <td><input type="checkbox" checked={m.enabled} disabled={busy} onChange={() => toggleEnabled(m)} /></td>}
+                    {isAdmin && <td><input type="checkbox" aria-label={`Enable or disable ${m.model}`} checked={m.enabled} disabled={busy} onChange={() => toggleEnabled(m)} /></td>}
                     {isAdmin && <td>{m.agent_count}</td>}
                     {isAdmin && (
                       <td>

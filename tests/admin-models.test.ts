@@ -1,5 +1,7 @@
 process.env.PGLITE_DIR = 'memory://'
 delete process.env.DATABASE_URL
+delete process.env.PREVIEW_DATABASE_URL
+process.env.MASTER_KEY = 'test-master-key'
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -10,7 +12,7 @@ const { registerAdminRoutes } = await import('../src/routes/admin.js')
 const { createSessionToken } = await import('../src/lib/session.js')
 const { getModelRow } = await import('../src/providers/index.js')
 
-const MASTER = 'thirdeye-dev-master-key'
+const MASTER = 'test-master-key'
 const KEY = { 'x-master-key': MASTER }
 
 test('Admin model catalog management', async (t) => {
@@ -26,6 +28,7 @@ test('Admin model catalog management', async (t) => {
   await query('INSERT INTO users (id, wallet, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [plainUser.id, plainUser.wallet, 'user'])
   const adminToken = await createSessionToken(adminUser)
   const plainToken = await createSessionToken(plainUser)
+  const plainCookie = { cookie: `thirdeye_session=${plainToken}` }
 
   await t.test('rejects requests without master key or admin session', async () => {
     const res = await app.request('/api/admin/models', { method: 'GET' })
@@ -35,6 +38,17 @@ test('Admin model catalog management', async (t) => {
       headers: { cookie: `thirdeye_session=${plainToken}` },
     })
     assert.equal(resPlain.status, 403)
+  })
+
+  await t.test('plain-user sessions are rejected on every mutating endpoint', async () => {
+    for (const [method, path] of [
+      ['POST', '/api/admin/models'],
+      ['PATCH', '/api/admin/models/thirdeye-mock'],
+      ['DELETE', '/api/admin/models/thirdeye-mock'],
+    ] as const) {
+      const res = await app.request(path, { method, headers: plainCookie })
+      assert.equal(res.status, 403, `${method} ${path} must refuse a plain user session`)
+    }
   })
 
   await t.test('accepts an admin-role session without master key', async () => {
@@ -56,7 +70,7 @@ test('Admin model catalog management', async (t) => {
         model: 'test-groq-model',
         provider: 'openai-compatible',
         upstream_model: 'test/upstream-1',
-        base_url: 'https://api.groq.com/openai/v1',
+        base_url: 'https://93.184.215.14/v1',
         price_in_1m_usd_micros: 100000,
         price_out_1m_usd_micros: 500000,
       }),
@@ -65,6 +79,7 @@ test('Admin model catalog management', async (t) => {
     const body = await res.json()
     assert.equal(body.ok, true)
     assert.equal(body.model.enabled, true)
+    assert.equal(body.model.base_url, 'https://93.184.215.14/v1')
 
     const list = await app.request('/api/admin/models', { headers: KEY })
     const rows = (await list.json()).models
@@ -79,7 +94,7 @@ test('Admin model catalog management', async (t) => {
     const res = await app.request('/api/admin/models', {
       method: 'POST',
       headers: KEY,
-      body: JSON.stringify({ model: 'test-groq-model', provider: 'openai', upstream_model: 'x' }),
+      body: JSON.stringify({ model: 'test-groq-model', provider: 'openai', upstream_model: 'x', price_in_1m_usd_micros: 0, price_out_1m_usd_micros: 0 }),
     })
     assert.equal(res.status, 409)
   })
@@ -88,32 +103,84 @@ test('Admin model catalog management', async (t) => {
     const res = await app.request('/api/admin/models', {
       method: 'POST',
       headers: KEY,
-      body: JSON.stringify({ model: 'no-base-url', provider: 'openai-compatible', upstream_model: 'x' }),
+      body: JSON.stringify({ model: 'no-base-url', provider: 'openai-compatible', upstream_model: 'x', price_in_1m_usd_micros: 0, price_out_1m_usd_micros: 0 }),
     })
     assert.equal(res.status, 400)
     const body = await res.json()
     assert.match(body.error.message, /base_url/)
   })
 
-  await t.test('rejects negative or non-integer prices and unknown providers', async () => {
-    const bad = await app.request('/api/admin/models', {
+  await t.test('base_url is normalized to an absolute https URL and private targets are refused', async () => {
+    const bare = await app.request('/api/admin/models', {
       method: 'POST',
       headers: KEY,
-      body: JSON.stringify({ model: 'bad-price', provider: 'openai', upstream_model: 'x', price_in_1m_usd_micros: -1 }),
+      body: JSON.stringify({
+        model: 'bare-host-model',
+        provider: 'openai-compatible',
+        upstream_model: 'x',
+        base_url: '93.184.215.14/v1',
+        price_in_1m_usd_micros: 0,
+        price_out_1m_usd_micros: 0,
+      }),
     })
-    assert.equal(bad.status, 400)
-    const frac = await app.request('/api/admin/models', {
+    assert.equal(bare.status, 200)
+    assert.equal((await bare.json()).model.base_url, 'https://93.184.215.14/v1')
+
+    for (const bad of ['ftp://93.184.215.14/v1', 'http://127.0.0.1:8080/v1', 'http://10.0.0.1/v1']) {
+      const res = await app.request('/api/admin/models', {
+        method: 'POST',
+        headers: KEY,
+        body: JSON.stringify({
+          model: 'bad-url-model',
+          provider: 'openai-compatible',
+          upstream_model: 'x',
+          base_url: bad,
+          price_in_1m_usd_micros: 0,
+          price_out_1m_usd_micros: 0,
+        }),
+      })
+      assert.equal(res.status, 400, `base_url ${bad} must be refused`)
+      assert.match((await res.json()).error.message, /base_url/)
+    }
+  })
+
+  await t.test('prices are required and must be non-negative integers; enabled must be boolean', async () => {
+    const missing = await app.request('/api/admin/models', {
       method: 'POST',
       headers: KEY,
-      body: JSON.stringify({ model: 'bad-price', provider: 'openai', upstream_model: 'x', price_out_1m_usd_micros: 1.5 }),
+      body: JSON.stringify({ model: 'bad-price', provider: 'openai', upstream_model: 'x' }),
     })
-    assert.equal(frac.status, 400)
+    assert.equal(missing.status, 400)
+    assert.match((await missing.json()).error.message, /price/)
+
+    for (const badPrice of [null, '', -1, 1.5]) {
+      const res = await app.request('/api/admin/models', {
+        method: 'POST',
+        headers: KEY,
+        body: JSON.stringify({ model: 'bad-price', provider: 'openai', upstream_model: 'x', price_in_1m_usd_micros: badPrice, price_out_1m_usd_micros: 0 }),
+      })
+      assert.equal(res.status, 400, `price ${JSON.stringify(badPrice)} must be refused`)
+    }
+
     const prov = await app.request('/api/admin/models', {
       method: 'POST',
       headers: KEY,
-      body: JSON.stringify({ model: 'bad-price', provider: 'azure', upstream_model: 'x' }),
+      body: JSON.stringify({ model: 'bad-price', provider: 'azure', upstream_model: 'x', price_in_1m_usd_micros: 0, price_out_1m_usd_micros: 0 }),
     })
     assert.equal(prov.status, 400)
+
+    const enabled = await app.request('/api/admin/models', {
+      method: 'POST',
+      headers: KEY,
+      body: JSON.stringify({ model: 'bad-price', provider: 'openai', upstream_model: 'x', price_in_1m_usd_micros: 0, price_out_1m_usd_micros: 0, enabled: 'true' }),
+    })
+    assert.equal(enabled.status, 400)
+    assert.match((await enabled.json()).error.message, /enabled/)
+
+    const nullBody = await app.request('/api/admin/models', { method: 'POST', headers: KEY, body: 'null' })
+    assert.equal(nullBody.status, 400)
+    const nullPatch = await app.request('/api/admin/models/thirdeye-mock', { method: 'PATCH', headers: KEY, body: 'null' })
+    assert.equal(nullPatch.status, 400)
   })
 
   await t.test('patch merges over the stored row and validates the merged state', async () => {
@@ -126,7 +193,7 @@ test('Admin model catalog management', async (t) => {
     const after = await one('SELECT * FROM models_catalog WHERE model = $1', ['test-groq-model'])
     assert.equal(Number(after.price_in_1m_usd_micros), 123456)
     assert.equal(after.provider, 'openai-compatible')
-    assert.equal(after.base_url, 'https://api.groq.com/openai/v1')
+    assert.equal(after.base_url, 'https://93.184.215.14/v1')
 
     const keepUrl = await app.request('/api/admin/models/test-groq-model', {
       method: 'PATCH',
@@ -168,7 +235,24 @@ test('Admin model catalog management', async (t) => {
     assert.equal(after?.enabled, false, 'cache was invalidated and the fresh row is disabled')
   })
 
-  await t.test('delete is refused while an agent references the model', async () => {
+  await t.test('a disabled model stops existing agents at run time', async () => {
+    const { runAgent } = await import('../src/agents/runner.js')
+    await query(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model) VALUES ($1, $2, 'disabled-user', 'p', 'test-groq-model')`,
+      ['agent-disabled-model', plainUser.id]
+    )
+    const agent = await one('SELECT * FROM agents WHERE id = $1', ['agent-disabled-model'])
+    const result = await runAgent(agent as any, 'hello', plainUser as any)
+    assert.equal(result.status, 'error')
+    assert.match(String(result.error), /disabled/)
+    const run = await one('SELECT * FROM agent_runs WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1', ['agent-disabled-model'])
+    assert.equal(run.status, 'error')
+    assert.match(String(run.error), /disabled/)
+    await query('DELETE FROM agent_runs WHERE agent_id = $1', ['agent-disabled-model'])
+    await query('DELETE FROM agents WHERE id = $1', ['agent-disabled-model'])
+  })
+
+  await t.test('delete is refused while an active agent references the model', async () => {
     await query(
       `INSERT INTO agents (id, user_id, name, system_prompt, model) VALUES ($1, $2, 'ref', 'p', 'test-groq-model')`,
       ['agent-ref-model', plainUser.id]
@@ -177,11 +261,10 @@ test('Admin model catalog management', async (t) => {
     assert.equal(blocked.status, 409)
     assert.match((await blocked.json()).error.message, /agent/)
 
-    await query('DELETE FROM agents WHERE id = $1', ['agent-ref-model'])
-    const res = await app.request('/api/admin/models/test-groq-model', { method: 'DELETE', headers: KEY })
-    assert.equal(res.status, 200)
-    const gone = await one('SELECT * FROM models_catalog WHERE model = $1', ['test-groq-model'])
-    assert.equal(gone, null)
+    await query(`UPDATE agents SET status = 'deleted' WHERE id = $1`, ['agent-ref-model'])
+    const softDeleted = await app.request('/api/admin/models/test-groq-model', { method: 'DELETE', headers: KEY })
+    assert.equal(softDeleted.status, 200, 'a soft-deleted agent must not block deletion')
+    await query(`DELETE FROM agents WHERE id = $1`, ['agent-ref-model'])
 
     const repeat = await app.request('/api/admin/models/test-groq-model', { method: 'DELETE', headers: KEY })
     assert.equal(repeat.status, 404)

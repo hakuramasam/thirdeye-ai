@@ -219,12 +219,11 @@ VALUES
   ('ministral-3b',            'openai-compatible', 'ministral-3b-latest',        'https://api.mistral.ai/v1',           30000,   90000),
   ('ministral-8b',           'openai-compatible', 'ministral-8b-latest',        'https://api.mistral.ai/v1',           50000,  150000),
   ('ministral-14b',          'openai-compatible', 'ministral-14b-latest',       'https://api.mistral.ai/v1',          100000,  300000)
-ON CONFLICT (model) DO UPDATE SET
-  provider = EXCLUDED.provider,
-  upstream_model = EXCLUDED.upstream_model,
-  base_url = EXCLUDED.base_url,
-  price_in_1m_usd_micros = EXCLUDED.price_in_1m_usd_micros,
-  price_out_1m_usd_micros = EXCLUDED.price_out_1m_usd_micros;
+-- The catalog is admin-managed at runtime (POST/PATCH /api/admin/models), so this seed only
+-- fills an empty catalog and never overwrites an existing row: DO NOTHING keeps admin-set
+-- prices, upstream ids and enabled flags from silently reverting on the next cold start.
+-- Retired models are removed explicitly below rather than by editing the seed.
+ON CONFLICT (model) DO NOTHING;
 
 DELETE FROM models_catalog WHERE model IN ('llama-3.3-70b', 'mistral-small', 'magistral-small'); -- retired upstream / not on Mistral free tier
 

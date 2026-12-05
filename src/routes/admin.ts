@@ -3,6 +3,7 @@ import { readSession, type SessionApp } from '../lib/session.js'
 import type { AppEnv } from '../lib/types.js'
 import type { Context } from 'hono'
 import { invalidateModelCache } from '../providers/index.js'
+import { assertPublicUrl } from '../lib/ssrf.js'
 import { one } from '../db/index.js'
 import { env } from '../lib/env.js'
 import { summarize, loadRates } from '../lib/reconcile.js'
@@ -228,7 +229,10 @@ export function registerAdminRoutes(app: SessionApp) {
    * so provider-dependent rules like base_url see the final state). Returns the checked
    * fields and an error message (empty string when valid).
    */
-  function validateModelFields(body: any): { values: Record<string, unknown>; error: string } {
+  async function validateModelFields(
+    body: any,
+    { requirePrices = false }: { requirePrices?: boolean } = {}
+  ): Promise<{ values: Record<string, unknown>; error: string }> {
     const values: Record<string, unknown> = {}
 
     const model = String(body.model ?? '').trim()
@@ -247,12 +251,17 @@ export function registerAdminRoutes(app: SessionApp) {
     if (body.base_url !== undefined) {
       const raw = String(body.base_url ?? '').trim()
       if (raw) {
+        // An explicit scheme must be http(s); a bare host is normalized to https. The stored
+        // value is the validated absolute URL, so the provider never fetches a relative path.
+        const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
+        if (hasScheme && !/^https?:\/\//i.test(raw)) {
+          return { values, error: 'base_url must be an http(s) URL' }
+        }
         try {
-          const url = new URL(raw.startsWith('http') ? raw : `https://${raw}`)
-          if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('protocol')
-          values.base_url = raw
-        } catch (_) {
-          return { values, error: 'base_url must be a valid http(s) URL' }
+          const validated = await assertPublicUrl(hasScheme ? raw : `https://${raw}`)
+          values.base_url = validated.url.href
+        } catch (e: any) {
+          return { values, error: `base_url refused: ${e?.message || 'not a public http(s) URL'}` }
         }
       } else {
         values.base_url = null
@@ -262,15 +271,29 @@ export function registerAdminRoutes(app: SessionApp) {
       return { values, error: 'base_url is required for openai-compatible providers' }
     }
     for (const field of ['price_in_1m_usd_micros', 'price_out_1m_usd_micros'] as const) {
-      if (body[field] === undefined) continue
-      const price = Number(body[field])
+      const v = body[field]
+      if (v === undefined) continue
+      if (v === null || v === '') return { values, error: `${field} is required when provided (USD micros per 1M tokens)` }
+      const price = Number(v)
       if (!Number.isFinite(price) || price < 0 || price > 1e15 || !Number.isInteger(price)) {
         return { values, error: `${field} must be a non-negative integer (USD micros per 1M tokens)` }
       }
       values[field] = price
     }
-    if (body.enabled !== undefined) values.enabled = body.enabled === true
+    if (requirePrices && (values.price_in_1m_usd_micros === undefined || values.price_out_1m_usd_micros === undefined)) {
+      return { values, error: 'price_in_1m_usd_micros and price_out_1m_usd_micros are required (USD micros per 1M tokens)' }
+    }
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== 'boolean') return { values, error: 'enabled must be a boolean' }
+      values.enabled = body.enabled
+    }
     return { values, error: '' }
+  }
+
+  /** A JSON body that parses but is not an object (e.g. `null`) must be a 400, not a 500. */
+  async function readJsonObject(c: Context<AppEnv>): Promise<Record<string, any> | null> {
+    const raw = await c.req.json().catch(() => null)
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, any>) : null
   }
 
   /** GET /api/admin/models — every catalog row, including disabled ones and agent usage. */
@@ -279,7 +302,7 @@ export function registerAdminRoutes(app: SessionApp) {
     const res = await query(
       `SELECT m.model, m.provider, m.upstream_model, m.base_url,
               m.price_in_1m_usd_micros, m.price_out_1m_usd_micros, m.enabled,
-              (SELECT COUNT(*)::int FROM agents a WHERE a.model = m.model) AS agent_count
+              (SELECT COUNT(*)::int FROM agents a WHERE a.model = m.model AND a.status != 'deleted') AS agent_count
          FROM models_catalog m
         ORDER BY m.enabled DESC, m.model ASC`
     )
@@ -299,8 +322,9 @@ export function registerAdminRoutes(app: SessionApp) {
    */
   app.post('/api/admin/models', async (c) => {
     if (!(await isCatalogAdmin(c))) return forbidden(c)
-    const body = await c.req.json().catch(() => ({} as any))
-    const { values, error } = validateModelFields(body)
+    const body = await readJsonObject(c)
+    if (!body) return badRequest(c, 'Body must be a JSON object')
+    const { values, error } = await validateModelFields(body, { requirePrices: true })
     if (error) return badRequest(c, error)
     const row = await one(
       `INSERT INTO models_catalog (model, provider, upstream_model, base_url, price_in_1m_usd_micros, price_out_1m_usd_micros, enabled)
@@ -312,8 +336,8 @@ export function registerAdminRoutes(app: SessionApp) {
         values.provider,
         values.upstream_model,
         values.base_url ?? null,
-        values.price_in_1m_usd_micros ?? 0,
-        values.price_out_1m_usd_micros ?? 0,
+        values.price_in_1m_usd_micros,
+        values.price_out_1m_usd_micros,
         values.enabled ?? true,
       ]
     )
@@ -328,7 +352,8 @@ export function registerAdminRoutes(app: SessionApp) {
    */
   app.patch('/api/admin/models/:model', async (c) => {
     if (!(await isCatalogAdmin(c))) return forbidden(c)
-    const body = await c.req.json().catch(() => ({} as any))
+    const body = await readJsonObject(c)
+    if (!body) return badRequest(c, 'Body must be a JSON object')
     const existing = await one('SELECT * FROM models_catalog WHERE model = $1', [c.req.param('model')])
     if (!existing) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
     const merged = {
@@ -340,7 +365,7 @@ export function registerAdminRoutes(app: SessionApp) {
       price_out_1m_usd_micros: body.price_out_1m_usd_micros ?? existing.price_out_1m_usd_micros,
       enabled: body.enabled !== undefined ? body.enabled : existing.enabled,
     }
-    const { values, error } = validateModelFields(merged)
+    const { values, error } = await validateModelFields(merged)
     if (error) return badRequest(c, error)
     const keys = Object.keys(values).filter((k) => k !== 'model')
     const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(', ')
@@ -360,7 +385,7 @@ export function registerAdminRoutes(app: SessionApp) {
   app.delete('/api/admin/models/:model', async (c) => {
     if (!(await isCatalogAdmin(c))) return forbidden(c)
     const model = c.req.param('model')
-    const used = await one('SELECT COUNT(*)::int AS n FROM agents WHERE model = $1', [model])
+    const used = await one("SELECT COUNT(*)::int AS n FROM agents WHERE model = $1 AND status != 'deleted'", [model])
     if (Number(used?.n ?? 0) > 0) {
       return c.json({ error: { message: `Model is referenced by ${used?.n} agent(s); disable it instead`, type: 'conflict', code: 409 } }, 409)
     }
