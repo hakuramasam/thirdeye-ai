@@ -129,12 +129,15 @@ async function platformKeyOrThrow(providerName: string): Promise<string> {
   const pick = await pickProviderKey(providerName)
   if (!pick.ok) {
     if (pick.reason === 'exhausted') {
+      // "rate limit" and "try again in Ns" are the shapes the runner's retry classifier
+      // recognizes, so a multi-step agent run waits out the window instead of failing fast.
+      const message = `Every platform key for provider ${providerName} is rate limited right now. Try again in ${pick.retry_after_seconds}s or use BYOK.`
       throw new UpstreamError(
-        `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+        message,
         429,
         {
           error: {
-            message: `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+            message,
             type: 'rate_limit',
             code: 429,
             retry_after_seconds: pick.retry_after_seconds,
