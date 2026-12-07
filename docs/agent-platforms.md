@@ -66,7 +66,7 @@ The repository's current default-branch workflow set was inspected alongside rec
 
 - `.github/ISSUE_TEMPLATE/agent-task.yml` captures pipeline, accountable owner, objective, testable acceptance criteria, out-of-scope items, dependencies, risk and approvals. Owner values match the task schema enum.
 - `.github/PULL_REQUEST_TEMPLATE.md` asks for evidence, exact SHA, CI/test results, independent QA/SENTINEL review, rollback and production approval.
-- `.github/dependabot.yml` schedules weekly npm and GitHub Actions version updates. Dependency update PRs still require CI, review and normal approval; Dependabot is not allowed to auto-merge or deploy.
+- `.github/dependabot.yml` schedules weekly npm and GitHub Actions version updates. Dependency update PRs still require the same current-head CI and independent reviews as other PRs; Dependabot additionally requires the explicit `dependencies-approved` label before auto-merge. No PR automation deploys.
 
 ## Automated PR lifecycle
 
