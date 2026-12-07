@@ -21,8 +21,9 @@ const RATE_CARD_VERSION = process.env.RATE_CARD_VERSION || 'catalog-2026-11'
 import { getModelRow, resolveProvider, UpstreamError } from '../providers/index.js'
 
 
-/** Only a well-formed non-negative integer from the payload reaches the Retry-After header:
- *  the value originates upstream, and `c.header` must never see malformed input. */
+/** Only a well-formed non-negative integer from the payload reaches the Retry-After header.
+ *  The value is computed locally by the key pool from the RPM window reset, but it crosses a
+ *  payload boundary, so the header is set from validated numbers only. */
 function setRetryAfter(c: Context, payload: any): void {
   const raw = payload?.error?.retry_after_seconds
   if (Number.isInteger(raw) && raw >= 0) c.header('retry-after', String(raw))

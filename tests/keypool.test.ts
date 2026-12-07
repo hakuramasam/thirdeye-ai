@@ -9,6 +9,7 @@ process.env.PROV_POOLPROV_API_KEY = 'key-a'
 process.env.PROV_POOLPROV_RPM = '1'
 process.env.PROV_STRICTPROV_API_KEYS = 'only-key,second-key'
 process.env.PROV_STRICTPROV_RPM = '1'
+delete process.env.PROV_OPENAI_API_KEY
 process.env.PROV_OPENAI_API_KEYS = 'openai-key-one,openai-key-two'
 process.env.PROV_OPENAI_RPM = '1'
 process.env.PROV_HASHPROV_API_KEYS = 'hash-key'
@@ -81,7 +82,9 @@ test('Provider key pool', async (t) => {
     }
   })
 
-  await t.test('a drained pool answers the gateway 429 with a matching Retry-After header', async () => {
+  await t.test('a drained pool answers the gateway 429 with a matching Retry-After header', async (t) => {
+    // The fixed window is wall-clock: straddling a minute boundary would reset a key mid-test.
+    if (59 - new Date().getUTCSeconds() < 5) return t.skip('too close to the minute boundary')
     const { Hono } = await import('hono')
     const { registerV1Routes } = await import('../src/routes/v1.js')
     const { createApiKey } = await import('../src/lib/keys.js')
