@@ -150,11 +150,8 @@ async function reviewThreads(prNumber) {
     if (!connection) throw new Error("Unable to read PR review threads; refusing auto-merge.");
     threads.push(...connection.nodes);
     if (!connection.pageInfo.hasNextPage) break;
+    if (i === 19) throw new Error("Review-thread pagination safety limit reached; refusing auto-merge.");
     after = connection.pageInfo.endCursor;
-  }
-    if (i === 19 && connection.pageInfo.hasNextPage) {
-      throw new Error("Review-thread pagination safety limit reached; refusing auto-merge.");
-    }
   }
   return threads;
 }
