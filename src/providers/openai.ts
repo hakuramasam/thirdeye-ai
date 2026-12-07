@@ -1,4 +1,4 @@
-import { openPinned, SsrfError, type PinnedResponse, type SsrfPolicy } from '../lib/ssrf.js'
+import { openPinnedWithDeadline, SsrfError, type PinnedResponse, type SsrfPolicy } from '../lib/ssrf.js'
 import { UpstreamError, mapTimeoutError } from './index.js'
 
 /** A refused upstream URL (validation failure at call time) is an upstream verdict, not a crash. */
@@ -29,7 +29,7 @@ export async function callOpenAIChat({
   params: Record<string, any>
   /** Abort the request after this long. A scheduled run must answer before the platform kills it. */
   timeoutMs?: number
-  /** Override of the SSRF allowlist, for loopback servers in tests and self-hosted gateways. */
+  /** Override of the SSRF allowlist, for loopback servers in tests. */
   ssrfPolicy?: SsrfPolicy
 }): Promise<{
   content: string
@@ -41,7 +41,7 @@ export async function callOpenAIChat({
   const endpoint = buildEndpoint(baseUrl)
   let res: PinnedResponse
   try {
-    res = await openPinned(endpoint, {
+    res = await openPinnedWithDeadline(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -112,13 +112,13 @@ export async function callOpenAIStream({
   baseUrl?: string | null
   apiKey: string
   params: Record<string, any>
-  /** Override of the SSRF allowlist, for loopback servers in tests and self-hosted gateways. */
+  /** Override of the SSRF allowlist, for loopback servers in tests. */
   ssrfPolicy?: SsrfPolicy
 }): Promise<PinnedResponse> {
   const endpoint = buildEndpoint(baseUrl)
   let res: PinnedResponse
   try {
-    res = await openPinned(endpoint, {
+    res = await openPinnedWithDeadline(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

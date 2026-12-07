@@ -327,8 +327,10 @@ describe('a dead invocation answers with its reason, not a mystery abort', () =>
   it('a refusal body aborted by the deadline is reported, not swallowed as "no reason given"', async () => {
     const http = await import('node:http')
     // Headers arrive with a non-ok status, then the refusal body stalls past the deadline.
+    let sawHeaders = false
     const server = http.createServer((_req, res) => {
       res.writeHead(429, { 'content-type': 'application/json' })
+      sawHeaders = true
       res.write('{"error":')
       setTimeout(() => { try { res.end('}') } catch { /* already aborted */ } }, 400)
     })
@@ -339,6 +341,7 @@ describe('a dead invocation answers with its reason, not a mystery abort', () =>
         () => callOpenAIChat({ apiKey: 'test', baseUrl: `http://127.0.0.1:${port}`, params: { model: 'm', messages: [] }, timeoutMs: 60, ssrfPolicy: { allowHosts: ['127.0.0.1'] } }),
         (e: any) => e.status === 504 && /timed out after 60ms/.test(e.message)
       )
+      assert.equal(sawHeaders, true, 'the 429 headers were flushed before the deadline fired')
     } finally {
       server.close()
     }

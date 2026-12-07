@@ -50,7 +50,7 @@ export type ProviderCall = {
     tool_calls?: any[]
     raw?: any
   }>
-  stream(params: Record<string, any>): Promise<PinnedResponse>
+  stream(params: Record<string, any>): Promise<PinnedResponse | Response>
 }
 
 // Branded aliases. A caller may name a model as thirdeye/<model> or thirdeye-<model> and we

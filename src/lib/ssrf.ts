@@ -275,6 +275,7 @@ function requestPinned(
         // resolve, and it returns the address that already passed validation.
         lookup: ((_h: string, options: any, cb: any) => {
           if (typeof options === 'function') return (options as any)(null, address, isIP(address))
+          if (options?.all) return cb(null, [{ address, family: isIP(address) }])
           return cb(null, address, isIP(address))
         }) as any,
         timeout: p.timeoutMs,
@@ -336,6 +337,7 @@ function requestPinnedHeaders(
         // resolve, and it returns the address that already passed validation.
         lookup: ((_h: string, options: any, cb: any) => {
           if (typeof options === 'function') return (options as any)(null, address, isIP(address))
+          if (options?.all) return cb(null, [{ address, family: isIP(address) }])
           return cb(null, address, isIP(address))
         }) as any,
         // One request per socket: a pooled keep-alive socket would outlive the caller in
@@ -389,12 +391,39 @@ export async function openPinned(
   policy: SsrfPolicy = {}
 ): Promise<PinnedResponse> {
   const { url, addresses } = await assertPublicUrl(raw, policy)
-  const { status, headers, message, didTimeOut } = await requestPinnedHeaders(url, addresses[0], {
-    method: (init.method || 'GET').toUpperCase(),
-    headers: init.headers,
-    body: init.body,
-    timeoutMs: init.timeoutMs,
-  })
+  const maxBytes = 16 * 1024 * 1024
+  let status = 0
+  let headers: Record<string, any> = {}
+  let message: IncomingMessage | null = null
+  let didTimeOut: () => boolean = () => false
+  // Every A/AAAA record was validated, so a connection refused on the first one should try
+  // the next validated endpoint instead of failing the call.
+  let lastError: unknown = null
+  for (const address of addresses) {
+    try {
+      const res = await requestPinnedHeaders(url, address, {
+        method: (init.method || 'GET').toUpperCase(),
+        headers: init.headers,
+        body: init.body,
+        timeoutMs: init.timeoutMs,
+      })
+      status = res.status
+      headers = res.headers
+      message = res.message
+      didTimeOut = res.didTimeOut
+      break
+    } catch (e) {
+      lastError = e
+    }
+  }
+  if (!message) {
+    if (didTimeOut()) {
+      const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+      err.name = 'TimeoutError'
+      throw err
+    }
+    throw lastError ?? new Error('Upstream connection failed')
+  }
   // A no-op listener keeps a late socket error from becoming an unhandled event; the web
   // stream still surfaces it to whoever is reading.
   message.on('error', () => {})
@@ -404,9 +433,15 @@ export async function openPinned(
     let out = ''
     try {
       const reader = web.getReader()
+      let bytes = 0
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
+        bytes += value.byteLength
+        if (bytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new SsrfError('payload_too_large', `Upstream response exceeds ${maxBytes} bytes`)
+        }
         out += decoder.decode(value, { stream: true })
       }
     } catch (e) {
@@ -429,6 +464,29 @@ export async function openPinned(
     body: web,
     json: async () => JSON.parse(await readAll()),
     text: readAll,
+  }
+}
+
+/** OpenPinned with the deadline started before DNS validation, so a slow resolver cannot
+ *  push a scheduled run past the timeout the platform depends on. */
+export async function openPinnedWithDeadline(
+  raw: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
+  policy: SsrfPolicy = {}
+): Promise<PinnedResponse> {
+  if (!init.timeoutMs) return openPinned(raw, init, policy)
+  let timer: NodeJS.Timeout | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+      err.name = 'TimeoutError'
+      reject(err)
+    }, init.timeoutMs)
+  })
+  try {
+    return await Promise.race([openPinned(raw, init, policy), deadline])
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }
 

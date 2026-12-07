@@ -1,5 +1,4 @@
 import { newId } from '../lib/env.js'
-import type { PinnedResponse } from '../lib/ssrf.js'
 import { UpstreamError, mapTimeoutError, requestSignal } from './index.js'
 
 export function convertOpenAIToAnthropicParams(params: Record<string, any>): Record<string, any> {
@@ -186,7 +185,7 @@ export async function callAnthropicStream({
 }: {
   apiKey: string
   params: Record<string, any>
-}): Promise<PinnedResponse> {
+}): Promise<Response> {
   const payload = convertOpenAIToAnthropicParams(params)
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',

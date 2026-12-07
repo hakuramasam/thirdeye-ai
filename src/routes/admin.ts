@@ -367,13 +367,14 @@ export function registerAdminRoutes(app: SessionApp) {
     const existing = await one('SELECT * FROM models_catalog WHERE model = $1', [c.req.param('model')])
     if (!existing) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
     // A provider change resets the endpoint unless the request supplies one: keeping the old
-    // URL would send the new provider's platform key to the previous host.
-    const providerChanging = body.provider !== undefined && body.provider !== existing.provider
+    // URL would send the new provider's platform key to the previous host. An untouched
+    // base_url stays out of the merged object so its DNS check does not run again.
+    const providerChanging = body.provider != null && body.provider !== existing.provider
     const merged = {
       model: existing.model,
       provider: body.provider ?? existing.provider,
       upstream_model: body.upstream_model ?? existing.upstream_model,
-      base_url: body.base_url !== undefined ? body.base_url : providerChanging ? null : existing.base_url,
+      base_url: body.base_url !== undefined ? body.base_url : providerChanging ? null : undefined,
       price_in_1m_usd_micros: body.price_in_1m_usd_micros ?? existing.price_in_1m_usd_micros,
       price_out_1m_usd_micros: body.price_out_1m_usd_micros ?? existing.price_out_1m_usd_micros,
       enabled: body.enabled !== undefined ? body.enabled : existing.enabled,

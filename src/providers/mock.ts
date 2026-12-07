@@ -1,5 +1,4 @@
 import { newId } from '../lib/env.js'
-import type { PinnedResponse } from '../lib/ssrf.js'
 
 export async function callMockChat(params: Record<string, any>): Promise<{
   content: string
@@ -63,7 +62,7 @@ export async function callMockChat(params: Record<string, any>): Promise<{
   }
 }
 
-export async function callMockStream(params: Record<string, any>): Promise<PinnedResponse> {
+export async function callMockStream(params: Record<string, any>): Promise<Response> {
   const messages = params.messages || []
   const lastUserMsg = [...messages].reverse().find((m: any) => m.role === 'user')?.content || ''
   const content = `MOCK: ${lastUserMsg} (mock provider echo)`
