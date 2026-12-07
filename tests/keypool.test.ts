@@ -1,11 +1,13 @@
 process.env.PGLITE_DIR = 'memory://'
 delete process.env.DATABASE_URL
+delete process.env.PREVIEW_DATABASE_URL
+process.env.MASTER_KEY = 'test-master-key'
 
 process.env.PROV_TESTPROV_API_KEY = 'single-key'
 process.env.PROV_POOLPROV_API_KEYS = 'key-a, key-b ,key-c,'
 process.env.PROV_POOLPROV_API_KEY = 'key-a'
 process.env.PROV_POOLPROV_RPM = '1'
-process.env.PROV_STRICTPROV_API_KEYS = 'only-key'
+process.env.PROV_STRICTPROV_API_KEYS = 'only-key,second-key'
 process.env.PROV_STRICTPROV_RPM = '1'
 
 import assert from 'node:assert/strict'
@@ -45,10 +47,14 @@ test('Provider key pool', async (t) => {
     if (first.ok) assert.equal(first.key, 'only-key')
 
     const second = await pickProviderKey('strictprov')
-    assert.ok(!second.ok)
-    if (!second.ok) {
-      assert.equal(second.reason, 'exhausted')
-      assert.ok(second.retry_after_seconds > 0 && second.retry_after_seconds <= 60)
+    assert.ok(second.ok, 'the exhausted first key is skipped, not returned')
+    if (second.ok) assert.equal(second.key, 'second-key')
+
+    const third = await pickProviderKey('strictprov')
+    assert.ok(!third.ok, 'with both keys drained the pick reports exhausted')
+    if (!third.ok) {
+      assert.equal(third.reason, 'exhausted')
+      assert.ok(third.retry_after_seconds > 0 && third.retry_after_seconds <= 60)
     }
   })
 
@@ -64,7 +70,7 @@ test('Provider key pool', async (t) => {
     const app = new Hono()
     registerAdminRoutes(app as any)
     const res = await app.request('/api/admin/provider-keys', {
-      headers: { 'x-master-key': 'thirdeye-dev-master-key' },
+      headers: { 'x-master-key': process.env.MASTER_KEY || 'thirdeye-dev-master-key' },
     })
     assert.equal(res.status, 200)
     const raw = JSON.stringify(await res.json())

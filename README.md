@@ -122,6 +122,6 @@ Still not built:
 1. **Platform token**: launch the token, add a deposit-verification path for it in `src/payments/`, add "pay in token" toggle per user. The billing/ledger layer already supports it.
 2. **Tokenized stocks of platform metrics**: `GET /api/stats/public` is the feed (inflow/outflow/usage series); the tokenization layer consumes it.
 3. ~~Provider key pooling + per-provider quotas~~ Done: `PROV_<NAME>_API_KEYS` pools (round-robin across accounts) with `PROV_<NAME>_RPM` per-key caps; `GET /api/admin/provider-keys` shows the pool shapes.
-4. Admin panel UI: `/api/admin/credit` and `/api/stats/public` exist as endpoints, but there is no screen for cross-user usage. The model pricing editor shipped in PR #143 (`/api/admin/models` + Models tab controls).
+4. Admin panel UI: `/api/admin/credit` and `/api/stats/public` exist as endpoints, but there is no screen for cross-user usage. The model pricing editor ships in PR #143 (`POST/PATCH/DELETE /api/admin/models` plus Models tab controls).
 5. Custom domain. Done: the site serves `https://thirdeyeai.fs.kg` (registered through PFS SEUS FreeDomain, DNS on the PFS zone, apex pointing at Vercel). The `*.vercel.app` alias still resolves for previews, but the canonical address is the custom domain.
 6. Customer-facing balance alerts (the sweep alerts the operator only), prepaid credit packs, and invoices/receipts.

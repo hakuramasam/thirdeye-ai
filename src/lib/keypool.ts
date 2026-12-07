@@ -4,8 +4,8 @@ import { checkBucketLimit } from './ratelimit.js'
 /**
  * Platform provider key pooling. One `PROV_<NAME>_API_KEY` means every brokered call competes for
  * a single upstream account's rate limit. A pool (`PROV_<NAME>_API_KEYS`, comma separated) spreads
- * that traffic across accounts round-robin, and `PROV_<NAME>_RPM` optionally caps each pooled key
- * per minute so one saturated account is skipped instead of failing the call.
+ * that traffic across accounts, and `PROV_<NAME>_RPM` optionally caps each pooled key per minute
+ * so one saturated account is skipped instead of failing the call.
  */
 
 export type ProviderKeyPick =
@@ -13,16 +13,18 @@ export type ProviderKeyPick =
   | { ok: false; reason: 'empty' }
   | { ok: false; reason: 'exhausted'; retry_after_seconds: number }
 
-/** Full pool for a provider: the `PROV_<NAME>_API_KEYS` entries plus the single `PROV_<NAME>_API_KEY`. */
+/** Full pool for a provider: the `PROV_<NAME>_API_KEYS` entries plus the single `PROV_<NAME>_API_KEY`, deduplicated so listing the same upstream key twice cannot double its quota. */
 export function providerKeyPool(provider: string): string[] {
   const name = String(provider || '').toLowerCase()
   const pooled = env.providerKeyPools[name] ?? []
   const single = env.providerKeys[name]
-  const pool = single && !pooled.includes(single) ? [...pooled, single] : pooled
-  return pool.filter(Boolean)
+  const merged = single ? [single, ...pooled] : pooled
+  return [...new Set(merged.map((k) => k.trim()).filter(Boolean))]
 }
 
-let roundRobin = 0
+// Per-provider cursors, so interleaved calls across different pools do not disturb each other's
+// rotation. Process-local: separate serverless instances rotate independently.
+const cursors = new Map<string, number>()
 
 /**
  * Pick the next usable platform key for a provider. Round-robin start point, so consecutive calls
@@ -37,7 +39,8 @@ export async function pickProviderKey(provider: string): Promise<ProviderKeyPick
   if (pool.length === 0) return { ok: false, reason: 'empty' }
 
   const rpm = env.providerKeyRpm[name] ?? 0
-  const start = roundRobin++ % pool.length
+  const start = (cursors.get(name) ?? 0) % pool.length
+  cursors.set(name, (cursors.get(name) ?? 0) + 1)
   let soonestReset = Infinity
 
   for (let i = 0; i < pool.length; i++) {

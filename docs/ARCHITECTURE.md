@@ -12,7 +12,8 @@ OpenRouter-style AI gateway + autonomous agent platform. Working name, easy to r
   ```
 
 ## Foundation (already implemented — DO NOT EDIT THESE FILES)
-- `src/lib/env.ts` — `env` config, `newId()`, `sha256()`, `encryptSecret()/decryptSecret()`, `env.providerKeys` (map of `PROV_<NAME>_API_KEY` values, lowercase name → key)
+- `src/lib/env.ts` — `env` config, `newId()`, `sha256()`, `encryptSecret()/decryptSecret()`, `env.providerKeys` (map of `PROV_<NAME>_API_KEY` values, lowercase name → key), `env.providerKeyPools` (`PROV_<NAME>_API_KEYS`, comma-separated per-provider key pools) and `env.providerKeyRpm` (`PROV_<NAME>_RPM`, per-key RPM cap)
+- `src/lib/keypool.ts` — `providerKeyPool(provider)` (deduplicated pool: pooled keys plus the single key) and `pickProviderKey(provider)` (per-provider round-robin; skips keys whose RPM bucket is exhausted; reports `empty`/`exhausted` with the soonest reset). Buckets reuse `ratelimit_counters` under `provkey:<provider>:<slot>` ids. `GET /api/admin/provider-keys` (master key) reports pool shapes with no key material.
 - `src/db/index.ts` — `query(sql, params?) -> {rows, rowCount}`, `one(sql, params?) -> row|null`, `tx(fn(q) => T)`, `migrate()`, `dbMode()`
 - `src/db/schema.sql` — full schema (users, api_keys, byok_keys, models_catalog, usage_events, ratelimit_counters, deposits, ledger, agents, agent_runs, auth_nonces). Read it.
 - `src/lib/types.ts` — `AppEnv`, `UserRow`, `ApiKeyRow`, `Ctx`

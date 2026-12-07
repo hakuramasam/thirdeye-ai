@@ -98,7 +98,8 @@ export const env = {
     for (const [k, v] of Object.entries(process.env)) {
       const mm = /^PROV_([A-Z0-9]+)_RPM$/.exec(k)
       const n = Number(v)
-      if (mm && v && Number.isFinite(n) && n > 0) m[mm[1].toLowerCase()] = Math.floor(n)
+      // A fractional value like 0.5 must clamp to 1, never floor to 0: rpm <= 0 means unlimited.
+      if (mm && v && Number.isFinite(n) && n > 0) m[mm[1].toLowerCase()] = Math.max(1, Math.floor(n))
     }
     return m
   })(),

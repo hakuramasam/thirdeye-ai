@@ -119,6 +119,8 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
       status: String(status),
       latency_ms: Date.now() - startTime,
     })
+    const retryAfter = (payload as any)?.error?.retry_after_seconds
+    if (retryAfter) c.header('retry-after', String(retryAfter))
     return c.json(payload, status as any)
   }
 
@@ -248,6 +250,8 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
         status: String(status),
         latency_ms: Date.now() - startTime,
       })
+      const retryAfter = (payload as any)?.error?.retry_after_seconds
+      if (retryAfter) c.header('retry-after', String(retryAfter))
       return c.json(payload, status as any)
     }
   } else {
@@ -354,6 +358,8 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
         status: String(status),
         latency_ms: Date.now() - startTime,
       })
+      const retryAfter = (payload as any)?.error?.retry_after_seconds
+      if (retryAfter) c.header('retry-after', String(retryAfter))
       return c.json(payload, status as any)
     }
   }

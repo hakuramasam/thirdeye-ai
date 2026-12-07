@@ -1,7 +1,7 @@
 import { one } from '../db/index.js'
 import { decryptSecret, env } from '../lib/env.js'
 import type { PinnedResponse } from '../lib/ssrf.js'
-import { pickProviderKey } from '../lib/keypool.js'
+import { pickProviderKey, providerKeyPool } from '../lib/keypool.js'
 import type { ModelRow } from '../lib/pricing.js'
 import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
@@ -120,6 +120,43 @@ export function deriveProviderName(model: ModelRow): string {
   return model.provider
 }
 
+/**
+ * Consume one pool slot and return the platform key for this call. Called per call/stream
+ * invocation, not once per ProviderCall, so a multi-step agent run pays one RPM slot per
+ * upstream request instead of one for the whole run.
+ */
+async function platformKeyOrThrow(providerName: string): Promise<string> {
+  const pick = await pickProviderKey(providerName)
+  if (!pick.ok) {
+    if (pick.reason === 'exhausted') {
+      throw new UpstreamError(
+        `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+        429,
+        {
+          error: {
+            message: `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
+            type: 'rate_limit',
+            code: 429,
+            retry_after_seconds: pick.retry_after_seconds,
+          },
+        }
+      )
+    }
+    throw new UpstreamError(
+      `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
+      402,
+      {
+        error: {
+          message: `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
+          type: 'billing',
+          code: 402,
+        },
+      }
+    )
+  }
+  return pick.key
+}
+
 export async function resolveProvider(user: UserRow, model: ModelRow): Promise<ProviderCall> {
   const providerName = deriveProviderName(model)
 
@@ -141,21 +178,10 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
     if (model.provider === 'mock') {
       apiKey = ''
     } else {
-      const pick = await pickProviderKey(providerName)
-      if (!pick.ok) {
-        if (pick.reason === 'exhausted') {
-          throw new UpstreamError(
-            `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
-            429,
-            {
-              error: {
-                message: `Every platform key for provider ${providerName} has used up its per-minute quota. Retry in ${pick.retry_after_seconds}s or use BYOK.`,
-                type: 'rate_limit',
-                code: 429,
-              },
-            }
-          )
-        }
+      // Existence check only: no pool slot is consumed here. A zero-balance caller must not
+      // burn the pool's per-minute quota before the gateway's balance check refuses it. The
+      // actual slot is consumed per call/stream invocation, inside platformKeyOrThrow.
+      if (providerKeyPool(providerName).length === 0) {
         throw new UpstreamError(
           `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
           402,
@@ -168,7 +194,7 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
           }
         )
       }
-      apiKey = pick.key
+      apiKey = ''
     }
   }
 
@@ -180,20 +206,22 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
       if (model.provider === 'mock') {
         return callMockChat(p)
       }
+      const key = byok ? apiKey : await platformKeyOrThrow(providerName)
       if (model.provider === 'anthropic') {
-        return callAnthropicChat({ apiKey, params: p, timeoutMs: opts?.timeoutMs })
+        return callAnthropicChat({ apiKey: key, params: p, timeoutMs: opts?.timeoutMs })
       }
-      return callOpenAIChat({ baseUrl: model.base_url, apiKey, params: p, timeoutMs: opts?.timeoutMs })
+      return callOpenAIChat({ baseUrl: model.base_url, apiKey: key, params: p, timeoutMs: opts?.timeoutMs })
     },
     async stream(params: Record<string, any>) {
       const p = { ...params, model: model.upstream_model }
       if (model.provider === 'mock') {
         return callMockStream(p)
       }
+      const key = byok ? apiKey : await platformKeyOrThrow(providerName)
       if (model.provider === 'anthropic') {
-        return callAnthropicStream({ apiKey, params: p })
+        return callAnthropicStream({ apiKey: key, params: p })
       }
-      return callOpenAIStream({ baseUrl: model.base_url, apiKey, params: p })
+      return callOpenAIStream({ baseUrl: model.base_url, apiKey: key, params: p })
     },
   }
 }
