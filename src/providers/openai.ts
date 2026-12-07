@@ -1,4 +1,13 @@
-import { UpstreamError, mapTimeoutError, requestSignal } from './index.js'
+import { openPinnedWithDeadline, SsrfError, type PinnedResponse, type SsrfPolicy } from '../lib/ssrf.js'
+import { UpstreamError, mapTimeoutError } from './index.js'
+
+/** A refused upstream URL (validation failure at call time) is an upstream verdict, not a crash. */
+function mapSsrfError(e: any): void {
+  if (e instanceof SsrfError) {
+    const message = `Upstream URL refused: ${e.message}`
+    throw new UpstreamError(message, 502, { error: { message, type: 'upstream', code: 502 } })
+  }
+}
 
 function buildEndpoint(baseUrl?: string | null): string {
   const base = (baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')
@@ -13,12 +22,15 @@ export async function callOpenAIChat({
   apiKey,
   params,
   timeoutMs,
+  ssrfPolicy,
 }: {
   baseUrl?: string | null
   apiKey: string
   params: Record<string, any>
   /** Abort the request after this long. A scheduled run must answer before the platform kills it. */
   timeoutMs?: number
+  /** Override of the SSRF allowlist, for loopback servers in tests. */
+  ssrfPolicy?: SsrfPolicy
 }): Promise<{
   content: string
   prompt_tokens: number
@@ -27,23 +39,23 @@ export async function callOpenAIChat({
   raw?: any
 }> {
   const endpoint = buildEndpoint(baseUrl)
-  // One timer per request: computing this twice discarded the first AbortSignal.
-  const signal = requestSignal(timeoutMs)
-  let res: Response
+  let res: PinnedResponse
   try {
-    res = await fetch(endpoint, {
+    res = await openPinnedWithDeadline(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({ ...params, stream: false }),
-      ...(signal ? { signal } : {}),
-    })
+      timeoutMs,
+    }, ssrfPolicy)
   } catch (e: any) {
-    // An aborted call is our own deadline, not an upstream verdict: name it so the run records
-    // "timed out" rather than an empty network error nobody can diagnose.
+    // A refused upstream URL and an abort are both named verdicts: the run must record
+    // "refused"/"timed out" rather than an empty network error nobody can diagnose.
+    mapSsrfError(e)
     mapTimeoutError(e, timeoutMs)
+    throw e
   }
 
   if (!res.ok) {
@@ -95,20 +107,29 @@ export async function callOpenAIStream({
   baseUrl,
   apiKey,
   params,
+  ssrfPolicy,
 }: {
   baseUrl?: string | null
   apiKey: string
   params: Record<string, any>
-}): Promise<Response> {
+  /** Override of the SSRF allowlist, for loopback servers in tests. */
+  ssrfPolicy?: SsrfPolicy
+}): Promise<PinnedResponse> {
   const endpoint = buildEndpoint(baseUrl)
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({ ...params, stream: true }),
-  })
+  let res: PinnedResponse
+  try {
+    res = await openPinnedWithDeadline(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ ...params, stream: true }),
+    }, ssrfPolicy)
+  } catch (e: any) {
+    mapSsrfError(e)
+    throw e
+  }
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null)

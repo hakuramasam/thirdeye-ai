@@ -453,6 +453,8 @@ async function runAgentInner(
   let llm = deps.llm
   if (!llm) {
     if (!modelRow) return finish('error', null, 0, 0, `Model '${agent.model}' not found in catalog`)
+    // A disabled model must stop existing agents at run time, not only at creation time.
+    if (!modelRow.enabled) return finish('error', null, 0, 0, `Model '${agent.model}' is disabled`)
     const { resolveProvider } = await import('../providers/index.js')
     const provider = await resolveProvider(user, modelRow)
     llm = provider
