@@ -126,7 +126,7 @@ test('Admin model catalog management', async (t) => {
     assert.equal(bare.status, 200)
     assert.equal((await bare.json()).model.base_url, 'https://93.184.215.14/v1')
 
-    for (const bad of ['ftp://93.184.215.14/v1', 'http://93.184.215.14/v1', 'http://127.0.0.1:8080/v1', 'http://10.0.0.1/v1']) {
+    for (const bad of ['ftp://93.184.215.14/v1', 'http://93.184.215.14/v1', 'https://127.0.0.1:8080/v1', 'https://10.0.0.1/v1']) {
       const res = await app.request('/api/admin/models', {
         method: 'POST',
         headers: KEY,
@@ -286,7 +286,7 @@ test('Admin model catalog management', async (t) => {
         model: 'ministral-3b',
         provider: 'openai-compatible',
         upstream_model: 'ministral-3b-latest',
-        base_url: 'api.mistral.ai/v1',
+        base_url: '93.184.215.14/v1',
         price_in_1m_usd_micros: 30000,
         price_out_1m_usd_micros: 90000,
       }),
@@ -297,6 +297,65 @@ test('Admin model catalog management', async (t) => {
     await applySchema()
     const reseeded = await one('SELECT model FROM models_catalog WHERE model = $1', ['ministral-3b'])
     assert.ok(reseeded, 'with the tombstone cleared the seed restores the model again')
+  })
+
+  await t.test('a provider change clears base_url unless the request supplies one', async () => {
+    const create = await app.request('/api/admin/models', {
+      method: 'POST',
+      headers: KEY,
+      body: JSON.stringify({
+        model: 'provider-switch-model',
+        provider: 'openai-compatible',
+        upstream_model: 'x',
+        base_url: '93.184.215.14/v1',
+        price_in_1m_usd_micros: 0,
+        price_out_1m_usd_micros: 0,
+      }),
+    })
+    assert.equal(create.status, 200)
+
+    const switched = await app.request('/api/admin/models/provider-switch-model', {
+      method: 'PATCH',
+      headers: KEY,
+      body: JSON.stringify({ provider: 'openai' }),
+    })
+    assert.equal(switched.status, 200)
+    const row = await one('SELECT provider, base_url FROM models_catalog WHERE model = $1', ['provider-switch-model'])
+    assert.equal(row.provider, 'openai')
+    assert.equal(row.base_url, null, 'the old openai-compatible host must not keep receiving keys')
+
+    const backNoUrl = await app.request('/api/admin/models/provider-switch-model', {
+      method: 'PATCH',
+      headers: KEY,
+      body: JSON.stringify({ provider: 'openai-compatible' }),
+    })
+    assert.equal(backNoUrl.status, 400)
+    assert.match((await backNoUrl.json()).error.message, /base_url/)
+
+    const backWithUrl = await app.request('/api/admin/models/provider-switch-model', {
+      method: 'PATCH',
+      headers: KEY,
+      body: JSON.stringify({ provider: 'openai-compatible', base_url: '93.184.215.14/v1' }),
+    })
+    assert.equal(backWithUrl.status, 200)
+  })
+
+  await t.test('a demoted admin loses catalog access on their next request', async () => {
+    const res = await app.request('/api/admin/models', {
+      method: 'GET',
+      headers: { cookie: `thirdeye_session=${adminToken}` },
+    })
+    assert.equal(res.status, 200)
+    await query("UPDATE users SET role = 'user' WHERE id = $1", [adminUser.id])
+    try {
+      const demoted = await app.request('/api/admin/models', {
+        method: 'GET',
+        headers: { cookie: `thirdeye_session=${adminToken}` },
+      })
+      assert.equal(demoted.status, 403, 'the token role snapshot must not outrank the stored role')
+    } finally {
+      await query("UPDATE users SET role = 'admin' WHERE id = $1", [adminUser.id])
+    }
   })
 
   await t.test('delete is refused while an active agent references the model', async () => {

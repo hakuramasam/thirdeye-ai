@@ -492,14 +492,17 @@ function Models({ user }: { user: { role: string } | null }) {
             return (
               <tr key={m.model} style={isAdmin && !m.enabled ? { opacity: 0.5 } : undefined}>
                 <td className="mono">{m.model}</td>
-                <td><span className="pill">{m.provider}</span></td>
+                <td>
+                  {isEditing && draft ? (
+                    <select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value })}>
+                      {MODEL_PROVIDER_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
+                    </select>
+                  ) : (
+                    <span className="pill">{m.provider}</span>
+                  )}
+                </td>
                 {isEditing && draft ? (
                   <>
-                    <td>
-                      <select value={draft.provider} onChange={(e) => setDraft({ ...draft, provider: e.target.value })}>
-                        {MODEL_PROVIDER_OPTIONS.map((p) => <option key={p} value={p}>{p}</option>)}
-                      </select>
-                    </td>
                     <td><input value={draft.price_in} onChange={(e) => setDraft({ ...draft, price_in: e.target.value })} /></td>
                     <td><input value={draft.price_out} onChange={(e) => setDraft({ ...draft, price_out: e.target.value })} /></td>
                     <td>

@@ -12,7 +12,7 @@ import { creditDeposit } from '../lib/billing.js'
 import { CHAINS } from '../payments/chains.js'
 import { convertPending } from '../payments/convert.js'
 import { settleConversion } from '../lib/settle.js'
-import { query } from '../db/index.js'
+import { query, tx } from '../db/index.js'
 import { fundAgentCredit } from '../agents/credit.js'
 
 /** Ops endpoints gated by MASTER_KEY. Used for manual credits (promos, refunds, testing). */
@@ -211,11 +211,15 @@ export function registerAdminRoutes(app: SessionApp) {
 
   const MODEL_PROVIDERS = ['openai', 'anthropic', 'openai-compatible', 'mock']
 
-  /** Master key (ops scripts) or an admin-role session (dashboard) may edit the catalog. */
+  /** Master key (ops scripts) or an admin-role session (dashboard) may edit the catalog. The
+   *  session token carries a role snapshot, so the current role is re-read from the users table:
+   *  demoting an admin revokes catalog access on their next request, not in seven days. */
   async function isCatalogAdmin(c: Context<AppEnv>): Promise<boolean> {
     if (c.req.header('x-master-key') === env.masterKey) return true
     const user = await readSession(c)
-    return user?.role === 'admin'
+    if (!user) return false
+    const row = await one('SELECT role FROM users WHERE id = $1', [user.id])
+    return row?.role === 'admin'
   }
 
   const forbidden = (c: Context<AppEnv>) =>
@@ -362,11 +366,14 @@ export function registerAdminRoutes(app: SessionApp) {
     if (!body) return badRequest(c, 'Body must be a JSON object')
     const existing = await one('SELECT * FROM models_catalog WHERE model = $1', [c.req.param('model')])
     if (!existing) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
+    // A provider change resets the endpoint unless the request supplies one: keeping the old
+    // URL would send the new provider's platform key to the previous host.
+    const providerChanging = body.provider !== undefined && body.provider !== existing.provider
     const merged = {
       model: existing.model,
       provider: body.provider ?? existing.provider,
       upstream_model: body.upstream_model ?? existing.upstream_model,
-      base_url: body.base_url,
+      base_url: body.base_url !== undefined ? body.base_url : providerChanging ? null : existing.base_url,
       price_in_1m_usd_micros: body.price_in_1m_usd_micros ?? existing.price_in_1m_usd_micros,
       price_out_1m_usd_micros: body.price_out_1m_usd_micros ?? existing.price_out_1m_usd_micros,
       enabled: body.enabled !== undefined ? body.enabled : existing.enabled,
@@ -395,9 +402,15 @@ export function registerAdminRoutes(app: SessionApp) {
     if (Number(used?.n ?? 0) > 0) {
       return c.json({ error: { message: `Model is referenced by ${used?.n} agent(s); disable it instead`, type: 'conflict', code: 409 } }, 409)
     }
-    const row = await one('DELETE FROM models_catalog WHERE model = $1 RETURNING model', [model])
+    // Row removal and its tombstone commit together: a half-done delete would resurrect the
+    // model on the next cold start, because the seed skips only tombstoned ids.
+    const row = await tx(async (q) => {
+      const r = await q('DELETE FROM models_catalog WHERE model = $1 RETURNING model', [model])
+      if (!r.rows[0]) return null
+      await q('INSERT INTO models_catalog_tombstones (model) VALUES ($1) ON CONFLICT (model) DO NOTHING', [model])
+      return r.rows[0]
+    })
     if (!row) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
-    await query('INSERT INTO models_catalog_tombstones (model) VALUES ($1) ON CONFLICT (model) DO NOTHING', [model])
     invalidateModelCache()
     return c.json({ ok: true, model })
   })

@@ -1,5 +1,6 @@
 import { one } from '../db/index.js'
 import { decryptSecret, env } from '../lib/env.js'
+import type { PinnedResponse } from '../lib/ssrf.js'
 import type { ModelRow } from '../lib/pricing.js'
 import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
@@ -49,7 +50,7 @@ export type ProviderCall = {
     tool_calls?: any[]
     raw?: any
   }>
-  stream(params: Record<string, any>): Promise<Response>
+  stream(params: Record<string, any>): Promise<PinnedResponse>
 }
 
 // Branded aliases. A caller may name a model as thirdeye/<model> or thirdeye-<model> and we
