@@ -69,6 +69,7 @@ async function allPages(path) {
     if (!Array.isArray(batch) || batch.length === 0) break;
     rows.push(...batch);
     if (batch.length < 100) break;
+    if (page === 10) throw new Error("Pagination safety limit reached; refusing an incomplete policy evaluation.");
   }
   return rows;
 }
@@ -100,7 +101,13 @@ async function checkStatus(sha) {
     api(`/commits/${sha}/check-runs`),
     api(`/commits/${sha}/status`)
   ]);
-  const runs = checks.check_runs || [];
+  const runs = [...(checks.check_runs || [])];
+  for (let page = 2; page <= 10 && runs.length < (checks.total_count || 0); page++) {
+    const more = await api(`/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    runs.push(...(more.check_runs || []));
+    if (!(more.check_runs || []).length) break;
+  }
+  if (runs.length < (checks.total_count || 0)) throw new Error("Incomplete check-run pagination; refusing auto-merge.");
   const latestByName = new Map();
   for (const run of runs) {
     const old = latestByName.get(run.name);
@@ -145,7 +152,25 @@ async function reviewThreads(prNumber) {
     if (!connection.pageInfo.hasNextPage) break;
     after = connection.pageInfo.endCursor;
   }
+    if (i === 19 && connection.pageInfo.hasNextPage) {
+      throw new Error("Review-thread pagination safety limit reached; refusing auto-merge.");
+    }
+  }
   return threads;
+}
+
+async function assertBranchProtection(baseBranch) {
+  // Auto-merge is not enabled unless the base branch itself has enforceable
+  // server-side review and status-check rules as a race-condition backstop.
+  const protection = await api(`/branches/${encodeURIComponent(baseBranch)}/protection`);
+  const reviewsRequired = protection.required_pull_request_reviews?.required_approving_review_count || 0;
+  const staleDismissal = protection.required_pull_request_reviews?.dismiss_stale_reviews === true;
+  const adminEnforced = protection.enforce_admins?.enabled === true;
+  const contexts = protection.required_status_checks?.contexts || [];
+  const missingChecks = REQUIRED_CHECKS.filter(name => !contexts.includes(name));
+  if (reviewsRequired < 1 || !staleDismissal || !adminEnforced || missingChecks.length) {
+    throw new Error(`Base branch protection is insufficient (approvals=${reviewsRequired}, dismiss_stale=${staleDismissal}, enforce_admins=${adminEnforced}, missing_required_checks=[${missingChecks.join(", ")}]).`);
+  }
 }
 
 async function processPR(pr) {
@@ -172,8 +197,12 @@ async function processPR(pr) {
 
   const roles = requiredReviewers(files);
   const missingConfig = ["qa", "sentinel"].filter(role => !roles.some(r => r.role === role));
-  if (missingConfig.length || roles.some(r => !r.login)) {
-    log(pr, "blocked: configure repository variables PR_QA_REVIEWER, PR_SENTINEL_REVIEWER and any applicable PR_ARCHITECT_REVIEWER / PR_BLOCKCHAIN_REVIEWER.");
+  const reviewerLogins = roles.map(r => r.login.toLowerCase());
+  const authorLogin = (fresh.user?.login || "").toLowerCase();
+  if (missingConfig.length || roles.some(r => !r.login) ||
+      new Set(reviewerLogins).size !== reviewerLogins.length ||
+      reviewerLogins.includes(authorLogin)) {
+    log(pr, "blocked: configure distinct QA/SENTINEL and applicable ARCHITECT/BLOCKCHAIN reviewer logins; none may be the PR author.");
     return;
   }
 
@@ -244,8 +273,9 @@ async function processPR(pr) {
     log(pr, "blocked: PR changed state or head SHA before auto-merge.");
     return;
   }
+  await assertBranchProtection(finalPR.base?.ref || pr.base?.ref);
   if (DRY_RUN) {
-    log(pr, "dry-run: all lifecycle policy gates passed; would enable squash auto-merge.");
+    log(pr, "dry-run: lifecycle gates and base-branch protection passed; would enable squash auto-merge.");
     return;
   }
   await graphql(`mutation($id:ID!) {
