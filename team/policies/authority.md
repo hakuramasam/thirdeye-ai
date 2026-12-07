@@ -21,8 +21,7 @@ HERMES must escalate, never decide alone:
 
 - Anything that moves money: pricing, credit grants, refunds, revshare, x402 caps, seller allowlists.
 - Anything touching `src/payments/`, billing, settlement, keys, `schema.sql`, or production secrets.
-- Merging to `main` and deploying to production. A green CI run and Sam's word decide that, not HERMES.
-- Deleting data, revoking customer keys, or changing another user's account.
+- Production deployment, production secret changes, wallet creation/funding, signing, money movement, customer-data deletion, and changes to standing agent permissions.
 - Public statements about price, performance or partnerships. Measured first, approved by Sam.
 - Hiring anyone into the team, or changing an agent's standing permissions.
 
@@ -35,8 +34,8 @@ unknown. Never decides: scope expansion, permissions, money, or anything on HERM
 
 `repo_write` is granted per task, not per agent row. A run holds it only when its own
 `repo_access` is `write` or an entitled orchestrator passed `allow_write: true` for that single
-delegation. The grant is recorded in the parent's report as `[write granted for this task]` or
-`[write withheld]`.
+delegation. The grant is recorded in the parent's report as [write granted for this task] or
+[write withheld].
 
 What write can never do, enforced in `src/agents/repo-write.ts`, not in a prompt:
 
@@ -52,7 +51,26 @@ A report is a diagnosis, an evidence line with `path:line`, a proposed patch, an
 that should prove it. "Fixed" is not a status an agent may claim: nothing an agent says makes a
 change live. CI green plus a deploy SHA is the only proof, and that is recorded by the human side.
 
+## Owner-directed PR lifecycle automation
+
+The owner has authorized a repository-wide automation for eligible PRs. The trusted GitHub Actions
+workflow may mark a Draft PR ready for review only after required checks pass on its current head SHA
+and independent reviewer routing succeeds. It may enable GitHub squash auto-merge only after QA and
+SENTINEL approve that exact SHA, plus ARCHITECT and/or BLOCKCHAIN where the changed paths require
+them; all inline review threads must be resolved, no current change request may remain, and required
+checks must still pass.
+
+Diffs touching payments, signing, billing, settlement, keys, security enforcement, database schema,
+production environment, CI workflows or authority policies require the explicit
+`owner-approved:merge` label. Dependabot PRs require `dependencies-approved`. `hold` and
+`do-not-merge` labels always block. Missing reviewer configuration, missing checks, stale approvals,
+unresolved threads or GitHub API errors fail closed. GitHub branch protection remains the final
+server-side merge gate. This automation does not deploy or authorize any production operation.
+
+The automation is separate from HERMES and specialist tool authority: no agent can merge by using
+`repo_write` or by changing the policy workflow itself.
+
 ## Decision log
 
-Every delegated task records its grant decision. Until the audit log exists, the parent run's
-`tool_calls` row is the record; that gap is why autonomous merges stay off the table.
+Every delegated task records its grant decision. The PR lifecycle workflow records the evidence it
+evaluated in its GitHub Actions run log; that log does not replace the required independent reviews.

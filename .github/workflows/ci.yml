@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: Validate PR lifecycle policy syntax
+        run: node --check .github/scripts/pr-lifecycle.mjs
       - name: Install
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
       - name: Validate agent platform contracts
