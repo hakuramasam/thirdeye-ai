@@ -1,5 +1,7 @@
 import { one } from '../db/index.js'
 import { decryptSecret, env } from '../lib/env.js'
+import type { PinnedResponse } from '../lib/ssrf.js'
+import { pickProviderKey, providerKeyPool } from '../lib/keypool.js'
 import type { ModelRow } from '../lib/pricing.js'
 import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
@@ -49,7 +51,7 @@ export type ProviderCall = {
     tool_calls?: any[]
     raw?: any
   }>
-  stream(params: Record<string, any>): Promise<Response>
+  stream(params: Record<string, any>): Promise<PinnedResponse | Response>
 }
 
 // Branded aliases. A caller may name a model as thirdeye/<model> or thirdeye-<model> and we
@@ -65,8 +67,12 @@ export function canonicalModelId(requested: string): string {
   return raw
 }
 
-// 30-second TTL cache for getModelRow
+// 30-second TTL cache for getModelRow. Per process: after an admin mutation this instance sees
+// the change immediately, but other serverless instances keep their copy for up to the TTL.
 const modelCache = new Map<string, { row: ModelRow | null; expiresAt: number }>()
+// Bumped on every invalidation so an in-flight lookup cannot repopulate the cache with a row
+// that was already stale when the query started.
+let cacheGeneration = 0
 
 export async function getModelRow(modelName: string): Promise<ModelRow | null> {
   const now = Date.now()
@@ -78,11 +84,23 @@ export async function getModelRow(modelName: string): Promise<ModelRow | null> {
   // Exact catalogue id wins, so a real model whose name starts with the brand prefix
   // (thirdeye-mock) is never mistaken for an alias. Only then try the stripped form.
   const canonical = canonicalModelId(modelName)
+  const generation = cacheGeneration
   const row =
     (await one('SELECT * FROM models_catalog WHERE model = $1', [modelName])) ??
     (canonical === modelName ? null : await one('SELECT * FROM models_catalog WHERE model = $1', [canonical]))
-  modelCache.set(modelName, { row, expiresAt: now + 30000 })
+  if (generation === cacheGeneration) {
+    modelCache.set(modelName, { row, expiresAt: now + 30000 })
+  }
   return row
+}
+
+/**
+ * Drop every cached catalog row in THIS process, so the next lookup here reads fresh prices
+ * after an admin mutation. Other serverless instances converge on their next TTL expiry (30s).
+ */
+export function invalidateModelCache(): void {
+  cacheGeneration++
+  modelCache.clear()
 }
 
 export function deriveProviderName(model: ModelRow): string {
@@ -100,6 +118,46 @@ export function deriveProviderName(model: ModelRow): string {
     }
   }
   return model.provider
+}
+
+/**
+ * Consume one pool slot and return the platform key for this call. Called per call/stream
+ * invocation, not once per ProviderCall, so a multi-step agent run pays one RPM slot per
+ * upstream request instead of one for the whole run.
+ */
+async function platformKeyOrThrow(providerName: string): Promise<string> {
+  const pick = await pickProviderKey(providerName)
+  if (!pick.ok) {
+    if (pick.reason === 'exhausted') {
+      // "rate limit" and "try again in Ns" are the shapes the runner's retry classifier
+      // recognizes, so a multi-step agent run waits out the window instead of failing fast.
+      const message = `Every platform key for provider ${providerName} is rate limited right now. Try again in ${pick.retry_after_seconds}s or use BYOK.`
+      throw new UpstreamError(
+        message,
+        429,
+        {
+          error: {
+            message,
+            type: 'rate_limit',
+            code: 429,
+            retry_after_seconds: pick.retry_after_seconds,
+          },
+        }
+      )
+    }
+    throw new UpstreamError(
+      `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
+      402,
+      {
+        error: {
+          message: `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
+          type: 'billing',
+          code: 402,
+        },
+      }
+    )
+  }
+  return pick.key
 }
 
 export async function resolveProvider(user: UserRow, model: ModelRow): Promise<ProviderCall> {
@@ -123,8 +181,10 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
     if (model.provider === 'mock') {
       apiKey = ''
     } else {
-      apiKey = env.providerKeys[providerName] || ''
-      if (!apiKey) {
+      // Existence check only: no pool slot is consumed here. A zero-balance caller must not
+      // burn the pool's per-minute quota before the gateway's balance check refuses it. The
+      // actual slot is consumed per call/stream invocation, inside platformKeyOrThrow.
+      if (providerKeyPool(providerName).length === 0) {
         throw new UpstreamError(
           `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
           402,
@@ -137,6 +197,7 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
           }
         )
       }
+      apiKey = ''
     }
   }
 
@@ -148,20 +209,22 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
       if (model.provider === 'mock') {
         return callMockChat(p)
       }
+      const key = byok ? apiKey : await platformKeyOrThrow(providerName)
       if (model.provider === 'anthropic') {
-        return callAnthropicChat({ apiKey, params: p, timeoutMs: opts?.timeoutMs })
+        return callAnthropicChat({ apiKey: key, params: p, timeoutMs: opts?.timeoutMs })
       }
-      return callOpenAIChat({ baseUrl: model.base_url, apiKey, params: p, timeoutMs: opts?.timeoutMs })
+      return callOpenAIChat({ baseUrl: model.base_url, apiKey: key, params: p, timeoutMs: opts?.timeoutMs })
     },
     async stream(params: Record<string, any>) {
       const p = { ...params, model: model.upstream_model }
       if (model.provider === 'mock') {
         return callMockStream(p)
       }
+      const key = byok ? apiKey : await platformKeyOrThrow(providerName)
       if (model.provider === 'anthropic') {
-        return callAnthropicStream({ apiKey, params: p })
+        return callAnthropicStream({ apiKey: key, params: p })
       }
-      return callOpenAIStream({ baseUrl: model.base_url, apiKey, params: p })
+      return callOpenAIStream({ baseUrl: model.base_url, apiKey: key, params: p })
     },
   }
 }

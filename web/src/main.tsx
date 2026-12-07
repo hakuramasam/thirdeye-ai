@@ -91,7 +91,7 @@ function App() {
         {tab === 'byok' && <Byok onChanged={onChanged} />}
         {tab === 'credits' && <Credits onChanged={onChanged} />}
         {tab === 'agents' && <Agents />}
-        {tab === 'models' && <Models />}
+        {tab === 'models' && <Models user={user} />}
         {tab === 'docs' && <Docs />}
         {tab === 'feedback' && <Feedback />}
       </div>

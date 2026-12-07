@@ -21,9 +21,10 @@
  */
 
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { request as httpRequest } from 'node:http'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+import { Readable } from 'node:stream'
 
 export class SsrfError extends Error {
   code: string
@@ -274,6 +275,7 @@ function requestPinned(
         // resolve, and it returns the address that already passed validation.
         lookup: ((_h: string, options: any, cb: any) => {
           if (typeof options === 'function') return (options as any)(null, address, isIP(address))
+          if (options?.all) return cb(null, [{ address, family: isIP(address) }])
           return cb(null, address, isIP(address))
         }) as any,
         timeout: p.timeoutMs,
@@ -306,6 +308,186 @@ function requestPinned(
     if (init.body) req.write(init.body)
     req.end()
   })
+}
+
+/**
+ * One pinned hop that resolves as soon as headers arrive, leaving the body unread so the
+ * caller can either buffer JSON or stream SSE from the same connection.
+ */
+function requestPinnedHeaders(
+  url: URL,
+  address: string,
+  init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
+): Promise<{ status: number; headers: Record<string, any>; message: IncomingMessage; didTimeOut: () => boolean }> {
+  let timedOut = false
+  return new Promise((resolve, reject) => {
+    const isHttps = url.protocol === 'https:'
+    const doRequest = isHttps ? httpsRequest : httpRequest
+    const hostname = url.hostname.replace(/^\[|\]$/g, '')
+    const req = doRequest(
+      {
+        protocol: url.protocol,
+        hostname,
+        port: url.port || (isHttps ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: init.method,
+        headers: { host: url.host, ...(init.headers ?? {}) },
+        servername: isHttps ? hostname : undefined,
+        // The pinned lookup is the rebinding defence: it is the only way this socket may
+        // resolve, and it returns the address that already passed validation.
+        lookup: ((_h: string, options: any, cb: any) => {
+          if (typeof options === 'function') return (options as any)(null, address, isIP(address))
+          if (options?.all) return cb(null, [{ address, family: isIP(address) }])
+          return cb(null, address, isIP(address))
+        }) as any,
+        // One request per socket: a pooled keep-alive socket would outlive the caller in
+        // serverless runtimes and pins the connection to a single validated address.
+        agent: false,
+      },
+      (res) => {
+        // The deadline covers the body read too, like a fetch AbortSignal: headers arriving
+        // early must not let a stalled body outlive it. The timer is cleared on completion.
+        res.on('end', () => timer && clearTimeout(timer))
+        res.on('close', () => timer && clearTimeout(timer))
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, message: res, didTimeOut: () => timedOut })
+      }
+    )
+    const timer = init.timeoutMs
+      ? setTimeout(() => {
+          timedOut = true
+          const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+          err.name = 'TimeoutError'
+          req.destroy(err)
+        }, init.timeoutMs)
+      : null
+    req.on('error', (e) => {
+      if (timer) clearTimeout(timer)
+      reject(e)
+    })
+    if (init.body) req.write(init.body)
+    req.end()
+  })
+}
+
+export type PinnedResponse = {
+  status: number
+  ok: boolean
+  statusText: string
+  headers: Record<string, any>
+  body: ReadableStream<Uint8Array> | null
+  json(): Promise<any>
+  text(): Promise<string>
+}
+
+/**
+ * Validate a provider upstream URL and open a socket pinned to the validated address, so the
+ * URL stored at save time cannot be re-bound to a private address at request time. Single hop:
+ * a redirect would carry the Authorization header to a different host, so 3xx is surfaced to
+ * the caller as a normal non-ok status instead of being followed.
+ */
+export async function openPinned(
+  raw: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
+  policy: SsrfPolicy = {}
+): Promise<PinnedResponse> {
+  const { url, addresses } = await assertPublicUrl(raw, policy)
+  const maxBytes = 16 * 1024 * 1024
+  let status = 0
+  let headers: Record<string, any> = {}
+  let message: IncomingMessage | null = null
+  let didTimeOut: () => boolean = () => false
+  // Every A/AAAA record was validated, so a connection refused on the first one should try
+  // the next validated endpoint instead of failing the call.
+  let lastError: unknown = null
+  for (const address of addresses) {
+    try {
+      const res = await requestPinnedHeaders(url, address, {
+        method: (init.method || 'GET').toUpperCase(),
+        headers: init.headers,
+        body: init.body,
+        timeoutMs: init.timeoutMs,
+      })
+      status = res.status
+      headers = res.headers
+      message = res.message
+      didTimeOut = res.didTimeOut
+      break
+    } catch (e) {
+      lastError = e
+    }
+  }
+  if (!message) {
+    if (didTimeOut()) {
+      const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+      err.name = 'TimeoutError'
+      throw err
+    }
+    throw lastError ?? new Error('Upstream connection failed')
+  }
+  // A no-op listener keeps a late socket error from becoming an unhandled event; the web
+  // stream still surfaces it to whoever is reading.
+  message.on('error', () => {})
+  const web = Readable.toWeb(message) as ReadableStream<Uint8Array>
+  const readAll = async (): Promise<string> => {
+    const decoder = new TextDecoder()
+    let out = ''
+    try {
+      const reader = web.getReader()
+      let bytes = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new SsrfError('payload_too_large', `Upstream response exceeds ${maxBytes} bytes`)
+        }
+        out += decoder.decode(value, { stream: true })
+      }
+    } catch (e) {
+      // Destroying the socket on deadline does not carry our error through the web stream,
+      // so the timeout is tracked and re-raised with the name the mapper recognizes.
+      if (didTimeOut()) {
+        const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+        err.name = 'TimeoutError'
+        throw err
+      }
+      throw e
+    }
+    return out + decoder.decode()
+  }
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    statusText: message.statusMessage || '',
+    headers,
+    body: web,
+    json: async () => JSON.parse(await readAll()),
+    text: readAll,
+  }
+}
+
+/** OpenPinned with the deadline started before DNS validation, so a slow resolver cannot
+ *  push a scheduled run past the timeout the platform depends on. */
+export async function openPinnedWithDeadline(
+  raw: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
+  policy: SsrfPolicy = {}
+): Promise<PinnedResponse> {
+  if (!init.timeoutMs) return openPinned(raw, init, policy)
+  let timer: NodeJS.Timeout | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`Timed out after ${init.timeoutMs}ms`)
+      err.name = 'TimeoutError'
+      reject(err)
+    }, init.timeoutMs)
+  })
+  try {
+    return await Promise.race([openPinned(raw, init, policy), deadline])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /**

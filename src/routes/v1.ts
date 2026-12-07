@@ -20,6 +20,15 @@ import { computeCostMicrosDetailed } from '../lib/pricing.js'
 const RATE_CARD_VERSION = process.env.RATE_CARD_VERSION || 'catalog-2026-11'
 import { getModelRow, resolveProvider, UpstreamError } from '../providers/index.js'
 
+
+/** Only a well-formed non-negative integer from the payload reaches the Retry-After header.
+ *  The value is computed locally by the key pool from the RPM window reset, but it crosses a
+ *  payload boundary, so the header is set from validated numbers only. */
+function setRetryAfter(c: Context, payload: any): void {
+  const raw = payload?.error?.retry_after_seconds
+  if (Number.isInteger(raw) && raw >= 0) c.header('retry-after', String(raw))
+}
+
 export function registerV1Routes(app: Hono<AppEnv>): void {
   // CORS middleware for /api/v1/*
   app.use(
@@ -119,6 +128,7 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
       status: String(status),
       latency_ms: Date.now() - startTime,
     })
+    setRetryAfter(c, payload)
     return c.json(payload, status as any)
   }
 
@@ -248,6 +258,7 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
         status: String(status),
         latency_ms: Date.now() - startTime,
       })
+      setRetryAfter(c, payload)
       return c.json(payload, status as any)
     }
   } else {
@@ -354,6 +365,7 @@ export async function chatCompletionsHandler(c: Context<AppEnv>) {
         status: String(status),
         latency_ms: Date.now() - startTime,
       })
+      setRetryAfter(c, payload)
       return c.json(payload, status as any)
     }
   }

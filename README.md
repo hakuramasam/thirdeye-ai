@@ -14,7 +14,7 @@ pay-per-call services.
 | **OpenAI-compatible API** | `POST /api/v1/chat/completions` (incl. `stream: true`, tools), `GET /api/v1/models`. Drop-in for OpenAI SDKs: just change the base URL and key. |
 | **Model catalog** | Seeded in `models_catalog` (OpenAI, Anthropic, Groq, DeepSeek, mock). Prices per 1M tokens in USD micros. Add any OpenAI-based provider by inserting a row. |
 | **BYOK** | Users bring their own provider keys (stored AES-256-GCM encrypted). BYOK calls are metered but not charged full price (2% metering rate). |
-| **Platform keys** | Brokered calls use the platform's provider keys (`PROV_<NAME>_API_KEY`) and are charged from prepaid credits at catalog price + margin (`PLATFORM_MARGIN_PCT`, default 10%). |
+| **Platform keys** | Brokered calls use the platform's provider keys (`PROV_<NAME>_API_KEY`) and are charged from prepaid credits at catalog price + margin (`PLATFORM_MARGIN_PCT`, default 10%). Pool several accounts per provider with `PROV_<NAME>_API_KEYS` (comma separated, round-robin) and cap each key per minute with `PROV_<NAME>_RPM` — an exhausted key is skipped until the minute resets, and a fully saturated pool returns 429 instead of a hard failure. |
 | **API keys** | `sk-thirdeye-...` secrets, SHA-256 hashed at rest, per-key RPM/TPM limits (fixed window), soft-revoke. |
 | **Wallet auth** | SIWE (Sign-In with Ethereum) via EIP-6963 multi-wallet discovery: MetaMask, Rainbow, OKX, Bitget — any injected wallet. No passwords, no email. |
 | **Payments** | On-chain stablecoin deposits, verified from chain RPCs: USDC on Base (8453) and USDG on Robinhood Chain (4663 — USDG is the chain's official stablecoin; config is token-agnostic so USDC can be added there the day it exists). User sends USDC/USDG to the platform receiver wallet, submits the tx hash, the platform verifies the Transfer log and credits the account. Idempotent. |
@@ -80,7 +80,7 @@ vercel --prod
 ```
 
 - Static dashboard → `web/dist` (built by `npm run build:web`), API → `api/index.ts` serverless function behind `/api/*` rewrites.
-- Set env vars (Vercel → Settings → Environment Variables): `DATABASE_URL` (Neon free tier works), `SESSION_SECRET`, `MASTER_KEY`, `CRON_SECRET`, `PLATFORM_RECEIVER_ADDRESS`, and any `PROV_*_API_KEY` you want to broker.
+- Set env vars (Vercel → Settings → Environment Variables): `DATABASE_URL` (Neon free tier works), `SESSION_SECRET`, `MASTER_KEY`, `CRON_SECRET`, `PLATFORM_RECEIVER_ADDRESS`, and any `PROV_*_API_KEY` you want to broker (or `PROV_*_API_KEYS` pools with `PROV_*_RPM` per-key caps).
 - `vercel.json` registers a cron hitting `POST /api/cron/agents` hourly (Vercel sends `Authorization: Bearer $CRON_SECRET`). On the Hobby plan Vercel limits crons to once a day; use any external pinger (e.g. cron-job.org) for tighter schedules.
 
 ## Security notes
@@ -121,7 +121,7 @@ Still not built:
 
 1. **Platform token**: launch the token, add a deposit-verification path for it in `src/payments/`, add "pay in token" toggle per user. The billing/ledger layer already supports it.
 2. **Tokenized stocks of platform metrics**: `GET /api/stats/public` is the feed (inflow/outflow/usage series); the tokenization layer consumes it.
-3. Provider key pooling + per-provider quotas. Today each provider uses a single key from env (`PROV_GROQ_API_KEY`, `PROV_MISTRAL_API_KEY`), so one account's traffic competes with everyone else's for that key's rate limit.
-4. Admin panel UI: `/api/admin/credit` and `/api/stats/public` exist as endpoints, but there is no screen for cross-user usage, and no model pricing editor (prices are still edited in `models_catalog` directly).
+3. ~~Provider key pooling + per-provider quotas~~ Done: `PROV_<NAME>_API_KEYS` pools (round-robin across accounts) with `PROV_<NAME>_RPM` per-key caps; `GET /api/admin/provider-keys` shows the pool shapes.
+4. Admin panel UI: `/api/admin/credit` and `/api/stats/public` exist as endpoints, but there is no screen for cross-user usage. The model pricing editor ships in PR #143 (`POST/PATCH/DELETE /api/admin/models` plus Models tab controls).
 5. Custom domain. Done: the site serves `https://thirdeyeai.fs.kg` (registered through PFS SEUS FreeDomain, DNS on the PFS zone, apex pointing at Vercel). The `*.vercel.app` alias still resolves for previews, but the canonical address is the custom domain.
 6. Customer-facing balance alerts (the sweep alerts the operator only), prepaid credit packs, and invoices/receipts.

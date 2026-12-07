@@ -283,7 +283,7 @@ describe('the deadline reaches the request itself', () => {
     const port = (server.address() as any).port
     try {
       await assert.rejects(
-        () => callOpenAIChat({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'k', params: { messages: [] }, timeoutMs: 60 }),
+        () => callOpenAIChat({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'k', params: { messages: [] }, timeoutMs: 60, ssrfPolicy: { allowHosts: ['127.0.0.1'] } }),
         (e: any) => e.status === 504 && /timed out after 60ms/.test(e.message)
       )
     } finally {
@@ -325,21 +325,25 @@ describe('a dead invocation answers with its reason, not a mystery abort', () =>
   })
 
   it('a refusal body aborted by the deadline is reported, not swallowed as "no reason given"', async () => {
-    const real = globalThis.fetch
-    globalThis.fetch = (async () => ({
-      ok: false,
-      status: 429,
-      statusText: 'Too Many Requests',
-      headers: new Headers(),
-      json: async () => { throw timeoutError() },
-    })) as any
+    const http = await import('node:http')
+    // Headers arrive with a non-ok status, then the refusal body stalls past the deadline.
+    let sawHeaders = false
+    const server = http.createServer((_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json' })
+      sawHeaders = true
+      res.write('{"error":')
+      setTimeout(() => { try { res.end('}') } catch { /* already aborted */ } }, 400)
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    const port = (server.address() as any).port
     try {
       await assert.rejects(
-        () => callOpenAIChat({ apiKey: 'test', baseUrl: 'https://example.test/v1', params: { model: 'm', messages: [] }, timeoutMs: 30 }),
-        (e: any) => e.status === 504 && /timed out after 30ms/.test(e.message)
+        () => callOpenAIChat({ apiKey: 'test', baseUrl: `http://127.0.0.1:${port}`, params: { model: 'm', messages: [] }, timeoutMs: 60, ssrfPolicy: { allowHosts: ['127.0.0.1'] } }),
+        (e: any) => e.status === 504 && /timed out after 60ms/.test(e.message)
       )
+      assert.equal(sawHeaders, true, 'the 429 headers were flushed before the deadline fired')
     } finally {
-      globalThis.fetch = real
+      server.close()
     }
   })
 })

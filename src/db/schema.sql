@@ -203,30 +203,49 @@ CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status, created_at DESC);
 
 -- ── Seed model catalog ───────────────────────────────────────────────────
-INSERT INTO models_catalog (model, provider, upstream_model, base_url, price_in_1m_usd_micros, price_out_1m_usd_micros)
-VALUES
-  ('thirdeye-mock',           'mock',              'thirdeye-mock',                NULL,                                 0,       0),
-  ('gpt-4o-mini',            'openai',            'gpt-4o-mini',              NULL,                                 150000,  600000),
-  ('gpt-4o',                 'openai',            'gpt-4o',                   NULL,                                 2500000, 10000000),
-  ('claude-sonnet-4',        'anthropic',         'claude-sonnet-4',          NULL,                                 3000000, 15000000),
-  ('claude-haiku-4',         'anthropic',         'claude-haiku-4',           NULL,                                 800000,  4000000),
-  ('deepseek-v3',            'openai-compatible', 'deepseek-chat',            'https://api.deepseek.com/v1',       270000,  1100000),
-  -- Groq (free tier)
-  ('gpt-oss-120b',           'openai-compatible', 'openai/gpt-oss-120b',       'https://api.groq.com/openai/v1',    200000,  800000),
-  ('gpt-oss-20b',            'openai-compatible', 'openai/gpt-oss-20b',        'https://api.groq.com/openai/v1',    100000,  400000),
-  ('qwen3.8-27b',            'openai-compatible', 'qwen/qwen3.8-27b',          'https://api.groq.com/openai/v1',    200000,  500000),
-  -- Mistral (free tier)
-  ('ministral-3b',            'openai-compatible', 'ministral-3b-latest',        'https://api.mistral.ai/v1',           30000,   90000),
-  ('ministral-8b',           'openai-compatible', 'ministral-8b-latest',        'https://api.mistral.ai/v1',           50000,  150000),
-  ('ministral-14b',          'openai-compatible', 'ministral-14b-latest',       'https://api.mistral.ai/v1',          100000,  300000)
-ON CONFLICT (model) DO UPDATE SET
-  provider = EXCLUDED.provider,
-  upstream_model = EXCLUDED.upstream_model,
-  base_url = EXCLUDED.base_url,
-  price_in_1m_usd_micros = EXCLUDED.price_in_1m_usd_micros,
-  price_out_1m_usd_micros = EXCLUDED.price_out_1m_usd_micros;
+-- Tombstones record catalog rows an admin deleted at runtime, so the seed below never
+-- resurrects them on the next cold start. POST /api/admin/models clears a tombstone when
+-- an admin deliberately re-creates the same model id.
+CREATE TABLE IF NOT EXISTS models_catalog_tombstones (
+  model      TEXT PRIMARY KEY,
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
-DELETE FROM models_catalog WHERE model IN ('llama-3.3-70b', 'mistral-small', 'magistral-small'); -- retired upstream / not on Mistral free tier
+-- One-shot data migrations: each id's DELETE/UPDATE runs exactly once, ever. Re-creating a
+-- migrated-away row at runtime afterwards is safe because the statement never runs again.
+CREATE TABLE IF NOT EXISTS db_migrations (
+  id         TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO models_catalog (model, provider, upstream_model, base_url, price_in_1m_usd_micros, price_out_1m_usd_micros)
+SELECT s.model, s.provider, s.upstream_model, s.base_url, s.price_in, s.price_out
+  FROM (VALUES
+    ('thirdeye-mock',           'mock',              'thirdeye-mock',                NULL::text,                           0,       0),
+    ('gpt-4o-mini',            'openai',            'gpt-4o-mini',              NULL::text,                           150000,  600000),
+    ('gpt-4o',                 'openai',            'gpt-4o',                   NULL::text,                           2500000, 10000000),
+    ('claude-sonnet-4',        'anthropic',         'claude-sonnet-4',          NULL::text,                           3000000, 15000000),
+    ('claude-haiku-4',         'anthropic',         'claude-haiku-4',           NULL::text,                           800000,  4000000),
+    ('deepseek-v3',            'openai-compatible', 'deepseek-chat',            'https://api.deepseek.com/v1',       270000,  1100000),
+    -- Groq (free tier)
+    ('gpt-oss-120b',           'openai-compatible', 'openai/gpt-oss-120b',       'https://api.groq.com/openai/v1',    200000,  800000),
+    ('gpt-oss-20b',            'openai-compatible', 'openai/gpt-oss-20b',        'https://api.groq.com/openai/v1',    100000,  400000),
+    ('qwen3.8-27b',            'openai-compatible', 'qwen/qwen3.8-27b',          'https://api.groq.com/openai/v1',    200000,  500000),
+    -- Mistral (free tier)
+    ('ministral-3b',            'openai-compatible', 'ministral-3b-latest',        'https://api.mistral.ai/v1',           30000,   90000),
+    ('ministral-8b',           'openai-compatible', 'ministral-8b-latest',        'https://api.mistral.ai/v1',           50000,  150000),
+    ('ministral-14b',          'openai-compatible', 'ministral-14b-latest',       'https://api.mistral.ai/v1',          100000,  300000)
+  ) AS s(model, provider, upstream_model, base_url, price_in, price_out)
+-- The catalog is admin-managed at runtime (POST/PATCH/DELETE /api/admin/models), so this
+-- seed never overwrites an existing row (DO NOTHING keeps admin-set prices, upstream ids
+-- and enabled flags from silently reverting on the next cold start) and skips tombstoned
+-- ids, so a model an admin deleted stays deleted.
+WHERE NOT EXISTS (SELECT 1 FROM models_catalog_tombstones t WHERE t.model = s.model)
+ON CONFLICT (model) DO NOTHING;
+
+DELETE FROM models_catalog WHERE model IN ('llama-3.3-70b', 'mistral-small', 'magistral-small') -- retired upstream / not on Mistral free tier
+  AND NOT EXISTS (SELECT 1 FROM db_migrations WHERE id = 'retire-models-2026-11');
+INSERT INTO db_migrations (id) VALUES ('retire-models-2026-11') ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS telegram_members (
   chat_id   BIGINT NOT NULL,

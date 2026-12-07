@@ -451,11 +451,17 @@ async function runAgentInner(
   // catalogue still prices at zero, so nothing changes for the existing tests.
   const modelRow: ModelRow | null = await getModelRow(agent.model)
   let llm = deps.llm
+  let byok = false
   if (!llm) {
     if (!modelRow) return finish('error', null, 0, 0, `Model '${agent.model}' not found in catalog`)
+    // A disabled model must stop existing agents at run time, not only at creation time.
+    if (!modelRow.enabled) return finish('error', null, 0, 0, `Model '${agent.model}' is disabled`)
     const { resolveProvider } = await import('../providers/index.js')
     const provider = await resolveProvider(user, modelRow)
     llm = provider
+    // Reuse the resolved provider's BYOK flag: a second resolveProvider call would burn an
+    // extra pool RPM slot for information we already hold.
+    byok = (provider as any).byok === true
   }
 
   // Resolve MCP tools.
@@ -487,11 +493,6 @@ async function runAgentInner(
     const progress: RunProgress = deps.progress ?? { toolCalls: 0, spendUsdMicros: 0 }
     let spend = 0
     let toolCalls = 0
-    let byok = false
-    try {
-      const { resolveProvider } = await import('../providers/index.js')
-      byok = modelRow ? (await resolveProvider(user, modelRow)).byok : false
-    } catch { byok = false }
 
     // One budget for the whole run, not one per step: a router that waits 50s on step one and
     // 50s again on step two would be killed by the platform mid-answer and record nothing.
