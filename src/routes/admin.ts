@@ -231,7 +231,7 @@ export function registerAdminRoutes(app: SessionApp) {
    */
   async function validateModelFields(
     body: any,
-    { requirePrices = false }: { requirePrices?: boolean } = {}
+    { requirePrices = false, existing = undefined }: { requirePrices?: boolean; existing?: { base_url?: string | null } } = {}
   ): Promise<{ values: Record<string, unknown>; error: string }> {
     const values: Record<string, unknown> = {}
 
@@ -251,31 +251,36 @@ export function registerAdminRoutes(app: SessionApp) {
     if (body.base_url !== undefined) {
       const raw = String(body.base_url ?? '').trim()
       if (raw) {
-        // An explicit scheme must be http(s); a bare host is normalized to https. The stored
-        // value is the validated absolute URL, so the provider never fetches a relative path.
+        // Only https is accepted: the upstream request carries a Bearer key, so plain http
+        // would send it unencrypted. A bare host is normalized to https. The stored value
+        // is the validated absolute URL, so the provider never fetches a relative path.
         const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
-        if (hasScheme && !/^https?:\/\//i.test(raw)) {
-          return { values, error: 'base_url must be an http(s) URL' }
+        if (hasScheme && !/^https:\/\//i.test(raw)) {
+          return { values, error: 'base_url must be an https URL' }
         }
         try {
           const validated = await assertPublicUrl(hasScheme ? raw : `https://${raw}`)
           values.base_url = validated.url.href
         } catch (e: any) {
-          return { values, error: `base_url refused: ${e?.message || 'not a public http(s) URL'}` }
+          return { values, error: `base_url refused: ${e?.message || 'not a public https URL'}` }
         }
       } else {
         values.base_url = null
       }
     }
-    if (provider === 'openai-compatible' && !values.base_url) {
+    // The openai-compatible rule sees the final state: an unchanged base_url comes from the
+    // stored row on PATCH, so an untouched URL is never re-resolved or re-validated.
+    const effectiveBaseUrl = body.base_url !== undefined ? values.base_url : existing?.base_url
+    if (provider === 'openai-compatible' && !effectiveBaseUrl) {
       return { values, error: 'base_url is required for openai-compatible providers' }
     }
     for (const field of ['price_in_1m_usd_micros', 'price_out_1m_usd_micros'] as const) {
       const v = body[field]
       if (v === undefined) continue
-      if (v === null || v === '') return { values, error: `${field} is required when provided (USD micros per 1M tokens)` }
-      const price = Number(v)
-      if (!Number.isFinite(price) || price < 0 || price > 1e15 || !Number.isInteger(price)) {
+      // Only a JSON number or a plain digit string coerces. `Number(v)` alone would
+      // silently turn `false`, arrays, hex strings or whitespace into a price.
+      const price = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : NaN
+      if (!Number.isInteger(price) || price < 0 || price > 1e15) {
         return { values, error: `${field} must be a non-negative integer (USD micros per 1M tokens)` }
       }
       values[field] = price
@@ -342,6 +347,7 @@ export function registerAdminRoutes(app: SessionApp) {
       ]
     )
     if (!row) return c.json({ error: { message: 'Model already exists', type: 'conflict', code: 409 } }, 409)
+    await query('DELETE FROM models_catalog_tombstones WHERE model = $1', [values.model])
     invalidateModelCache()
     return c.json({ ok: true, model: row })
   })
@@ -360,12 +366,12 @@ export function registerAdminRoutes(app: SessionApp) {
       model: existing.model,
       provider: body.provider ?? existing.provider,
       upstream_model: body.upstream_model ?? existing.upstream_model,
-      base_url: body.base_url !== undefined ? body.base_url : existing.base_url,
+      base_url: body.base_url,
       price_in_1m_usd_micros: body.price_in_1m_usd_micros ?? existing.price_in_1m_usd_micros,
       price_out_1m_usd_micros: body.price_out_1m_usd_micros ?? existing.price_out_1m_usd_micros,
       enabled: body.enabled !== undefined ? body.enabled : existing.enabled,
     }
-    const { values, error } = await validateModelFields(merged)
+    const { values, error } = await validateModelFields(merged, { existing })
     if (error) return badRequest(c, error)
     const keys = Object.keys(values).filter((k) => k !== 'model')
     const sets = keys.map((k, i) => `${k} = $${i + 2}`).join(', ')
@@ -391,6 +397,7 @@ export function registerAdminRoutes(app: SessionApp) {
     }
     const row = await one('DELETE FROM models_catalog WHERE model = $1 RETURNING model', [model])
     if (!row) return c.json({ error: { message: 'Model not found', type: 'not_found', code: 404 } }, 404)
+    await query('INSERT INTO models_catalog_tombstones (model) VALUES ($1) ON CONFLICT (model) DO NOTHING', [model])
     invalidateModelCache()
     return c.json({ ok: true, model })
   })

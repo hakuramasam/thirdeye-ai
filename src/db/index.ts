@@ -119,10 +119,8 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
   })
 }
 
-let migrated = false
-
-export async function migrate(): Promise<void> {
-  if (migrated) return
+/** Applies the baked-in schema. Idempotent; safe to run again to simulate a cold start. */
+export async function applySchema(): Promise<void> {
   // Imported, not read from disk: a Worker has no filesystem, and readFileSync threw there while
   // the health endpoints still answered, so the app looked healthy and served 500s.
   const { SCHEMA_SQL: schema } = await import('./schemaText.js')
@@ -132,5 +130,12 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
+}
+
+let migrated = false
+
+export async function migrate(): Promise<void> {
+  if (migrated) return
+  await applySchema()
   migrated = true
 }

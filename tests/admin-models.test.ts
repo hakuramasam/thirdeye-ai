@@ -6,7 +6,7 @@ process.env.MASTER_KEY = 'test-master-key'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-const { migrate, query, one } = await import('../src/db/index.js')
+const { migrate, applySchema, query, one } = await import('../src/db/index.js')
 const { Hono } = await import('hono')
 const { registerAdminRoutes } = await import('../src/routes/admin.js')
 const { createSessionToken } = await import('../src/lib/session.js')
@@ -126,7 +126,7 @@ test('Admin model catalog management', async (t) => {
     assert.equal(bare.status, 200)
     assert.equal((await bare.json()).model.base_url, 'https://93.184.215.14/v1')
 
-    for (const bad of ['ftp://93.184.215.14/v1', 'http://127.0.0.1:8080/v1', 'http://10.0.0.1/v1']) {
+    for (const bad of ['ftp://93.184.215.14/v1', 'http://93.184.215.14/v1', 'http://127.0.0.1:8080/v1', 'http://10.0.0.1/v1']) {
       const res = await app.request('/api/admin/models', {
         method: 'POST',
         headers: KEY,
@@ -153,7 +153,7 @@ test('Admin model catalog management', async (t) => {
     assert.equal(missing.status, 400)
     assert.match((await missing.json()).error.message, /price/)
 
-    for (const badPrice of [null, '', -1, 1.5]) {
+    for (const badPrice of [null, '', -1, 1.5, false, '0x10', [5]]) {
       const res = await app.request('/api/admin/models', {
         method: 'POST',
         headers: KEY,
@@ -250,6 +250,53 @@ test('Admin model catalog management', async (t) => {
     assert.match(String(run.error), /disabled/)
     await query('DELETE FROM agent_runs WHERE agent_id = $1', ['agent-disabled-model'])
     await query('DELETE FROM agents WHERE id = $1', ['agent-disabled-model'])
+  })
+
+  await t.test('deleted models stay deleted across cold starts; the retired-model migration runs once', async () => {
+    const del = await app.request('/api/admin/models/ministral-3b', { method: 'DELETE', headers: KEY })
+    assert.equal(del.status, 200)
+    const tomb = await one('SELECT model FROM models_catalog_tombstones WHERE model = $1', ['ministral-3b'])
+    assert.equal(tomb?.model, 'ministral-3b', 'delete records a tombstone')
+
+    await applySchema()
+    const stillGone = await one('SELECT model FROM models_catalog WHERE model = $1', ['ministral-3b'])
+    assert.ok(!stillGone, 'the seed must not resurrect a tombstoned model')
+
+    const recreate = await app.request('/api/admin/models', {
+      method: 'POST',
+      headers: KEY,
+      body: JSON.stringify({
+        model: 'llama-3.3-70b',
+        provider: 'openai-compatible',
+        upstream_model: 'llama-3.3-70b',
+        base_url: '93.184.215.14/v1',
+        price_in_1m_usd_micros: 10,
+        price_out_1m_usd_micros: 10,
+      }),
+    })
+    assert.equal(recreate.status, 200)
+    await applySchema()
+    const kept = await one('SELECT model FROM models_catalog WHERE model = $1', ['llama-3.3-70b'])
+    assert.ok(kept, 'a retired model re-created by an admin survives the next cold start')
+
+    const back = await app.request('/api/admin/models', {
+      method: 'POST',
+      headers: KEY,
+      body: JSON.stringify({
+        model: 'ministral-3b',
+        provider: 'openai-compatible',
+        upstream_model: 'ministral-3b-latest',
+        base_url: 'api.mistral.ai/v1',
+        price_in_1m_usd_micros: 30000,
+        price_out_1m_usd_micros: 90000,
+      }),
+    })
+    assert.equal(back.status, 200)
+    const cleared = await one('SELECT model FROM models_catalog_tombstones WHERE model = $1', ['ministral-3b'])
+    assert.ok(!cleared, 're-creating a model clears its tombstone')
+    await applySchema()
+    const reseeded = await one('SELECT model FROM models_catalog WHERE model = $1', ['ministral-3b'])
+    assert.ok(reseeded, 'with the tombstone cleared the seed restores the model again')
   })
 
   await t.test('delete is refused while an active agent references the model', async () => {
