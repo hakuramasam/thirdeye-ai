@@ -89,7 +89,7 @@ function requiredReviewers(files) {
   );
   if (architecture) roles.set("architect", ARCHITECT);
   if (blockchain) roles.set("blockchain", BLOCKCHAIN);
-  return [...roles.entries()].map(([role, login]) => ({ role, login: login.trim() })).filter(x => x.login);
+  return [...roles.entries()].map(([role, login]) => ({ role, login: login.trim() }));
 }
 
 function isHighRisk(files) {
@@ -98,8 +98,8 @@ function isHighRisk(files) {
 
 async function checkStatus(sha) {
   const [checks, statuses] = await Promise.all([
-    api(`/commits/${sha}/check-runs`),
-    api(`/commits/${sha}/status`)
+    api(`/commits/${sha}/check-runs?per_page=100&page=1`),
+    api(`/commits/${sha}/status?per_page=100`)
   ]);
   const runs = [...(checks.check_runs || [])];
   for (let page = 2; page <= 10 && runs.length < (checks.total_count || 0); page++) {
@@ -193,7 +193,7 @@ async function processPR(pr) {
   }
 
   const roles = requiredReviewers(files);
-  const missingConfig = ["qa", "sentinel"].filter(role => !roles.some(r => r.role === role));
+  const missingConfig = roles.filter(r => !r.login).map(r => r.role);
   const reviewerLogins = roles.map(r => r.login.toLowerCase());
   const authorLogin = (fresh.user?.login || "").toLowerCase();
   if (missingConfig.length || roles.some(r => !r.login) ||
