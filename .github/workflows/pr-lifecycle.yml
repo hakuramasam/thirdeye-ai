@@ -23,6 +23,7 @@ permissions:
   pull-requests: write
   checks: read
   statuses: read
+  administration: read
 
 concurrency:
   group: pr-lifecycle-${{ github.event.pull_request.number || inputs.pr_number || 'sweep' }}
