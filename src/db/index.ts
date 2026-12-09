@@ -200,6 +200,39 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
+  // Validate the full lifecycle column contract before any recovery statement can rely on it.
+  // Column-name-only checks let malformed legacy schemas pass bootstrap and fail later in claims.
+  const taskSchema = await query(
+    `SELECT column_name, data_type, is_nullable, column_default
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'agent_tasks'
+        AND column_name IN ('id','correlation_id','status','owner_agent_id','lease_token','lease_expires_at','claim_generation')`
+  )
+  const actualColumns = new Map(taskSchema.rows.map((column: any) => [String(column.column_name), column]))
+  const expectedColumns: Record<string, { dataType: string; nullable: 'YES' | 'NO'; defaultZero?: boolean }> = {
+    id: { dataType: 'text', nullable: 'NO' },
+    correlation_id: { dataType: 'text', nullable: 'NO' },
+    status: { dataType: 'text', nullable: 'NO' },
+    owner_agent_id: { dataType: 'text', nullable: 'YES' },
+    lease_token: { dataType: 'text', nullable: 'YES' },
+    lease_expires_at: { dataType: 'timestamp with time zone', nullable: 'YES' },
+    claim_generation: { dataType: 'integer', nullable: 'NO', defaultZero: true },
+  }
+  const schemaProblems = Object.entries(expectedColumns).flatMap(([name, expected]) => {
+    const actual = actualColumns.get(name) as any
+    if (!actual) return [`missing ${name}`]
+    const problems: string[] = []
+    if (actual.data_type !== expected.dataType) problems.push(`${name} must be ${expected.dataType}, found ${actual.data_type}`)
+    if (actual.is_nullable !== expected.nullable) problems.push(`${name} nullable must be ${expected.nullable}, found ${actual.is_nullable}`)
+    if (expected.defaultZero && !/^0(?:::integer)?$/.test(String(actual.column_default ?? '').trim())) {
+      problems.push(`${name} must default to 0, found ${actual.column_default ?? 'no default'}`)
+    }
+    return problems
+  })
+  if (schemaProblems.length) {
+    throw new Error(`database schema mismatch: public.agent_tasks lifecycle definitions are invalid (${schemaProblems.join('; ')}); verify the staging database binding and schema migration`)
+  }
+
   // Rows created before lease columns existed cannot be reclaimed by an expiry predicate.
   // Requeue them once during migration, fencing the legacy owner and counting the interrupted pass.
   await query(
@@ -210,14 +243,5 @@ export async function migrate(): Promise<void> {
             updated_at = now()
       WHERE status = 'in_progress' AND (lease_token IS NULL OR lease_expires_at IS NULL)`
   )
-  const taskSchema = await one(
-    `SELECT count(*)::int AS column_count
-       FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = 'agent_tasks'
-        AND column_name IN ('id','correlation_id','status','owner_agent_id','lease_token','lease_expires_at','claim_generation')`
-  ) as { column_count: number } | null
-  if (!taskSchema || Number(taskSchema.column_count) !== 7) {
-    throw new Error('database schema mismatch: public.agent_tasks is missing required lifecycle columns; verify the staging database binding and schema migration')
-  }
   migrated = true
 }
