@@ -24,7 +24,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, failTask, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, reclaimExpiredTasks, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -403,6 +403,8 @@ export async function dispatchJob(
   user: UserRow,
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
+  // Recover only expired leases in this workflow before deciding whether its frontier is in flight.
+  await reclaimExpiredTasks(25, JOB_RESOLUTION_PIPELINE_ID)
   let existingRows = await readJob(input.correlationId)
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
