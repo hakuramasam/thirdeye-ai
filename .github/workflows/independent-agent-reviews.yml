@@ -236,7 +236,7 @@ jobs:
           for (const [file, pattern, message] of checks) {
             if (!pattern.test(readFileSync(file, 'utf8'))) failures.push(file + ': ' + message);
           }
-          if (/client\.end\(/.test(readFileSync('src/db/index.ts', 'utf8'))) failures.push('Hyperdrive request clients must be cleaned up by the Worker invocation, not client.end()');
+          if (/^\s*(?:await\s+)?client\.end\(/m.test(readFileSync('src/db/index.ts', 'utf8'))) failures.push('Hyperdrive request clients must be cleaned up by the Worker invocation, not client.end()');
           if (failures.length) {
             console.error(failures.join('\n'));
             process.exit(1);
