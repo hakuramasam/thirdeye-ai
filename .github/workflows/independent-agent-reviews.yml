@@ -152,13 +152,19 @@ jobs:
           node --input-type=module <<'NODE'
           import { readFileSync, appendFileSync, existsSync } from 'node:fs';
           let report = {};
-          try { if (existsSync('npm-audit.json')) report = JSON.parse(readFileSync('npm-audit.json', 'utf8')); } catch {}
+          let hasReport = false;
+          try {
+            if (existsSync('npm-audit.json')) {
+              report = JSON.parse(readFileSync('npm-audit.json', 'utf8'));
+              hasReport = Boolean(report.metadata?.vulnerabilities);
+            }
+          } catch {}
           const entries = Object.entries(report.vulnerabilities ?? {});
           const counts = report.metadata?.vulnerabilities ?? {};
           const severe = entries.filter(([, item]) => ['critical', 'high'].includes(item.severity));
           const details = severe.slice(0, 20).map(([name, item]) => '- ' + name + ': ' + item.severity + ' (' + item.range + ')');
           const summary = [
-            'Runtime dependency audit: ' + (report.error ? 'could not complete' : 'completed'),
+            'Runtime dependency audit: ' + (hasReport ? 'completed' : 'not completed'),
             'Counts: ' + JSON.stringify(counts),
             ...details,
             severe.length > 20 ? '- …and ' + (severe.length - 20) + ' more high/critical packages' : '',
