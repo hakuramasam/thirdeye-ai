@@ -113,7 +113,7 @@ describe('PH2-004 durable task spine', () => {
   it('completes an in_progress task and stores the result', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 }, undefined, await leaseFor(task.id))
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 }, await leaseFor(task.id))
     assert.equal(done.status, 'completed')
     assert.deepEqual(done.result, { verdict: 'pass', tests: 12 })
     assert.ok(done.completed_at, 'completion must stamp completed_at')
@@ -126,7 +126,7 @@ describe('PH2-004 durable task spine', () => {
   it('refuses to complete a queued task', async () => {
     const task = await make()
     await assert.rejects(
-      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }, undefined, 'invalid-lease'),
+      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }, 'invalid-lease'),
       (err: any) => {
         assert.ok(err instanceof TaskConflictError)
         assert.equal(err.code, 'not_in_progress')
@@ -196,7 +196,7 @@ describe('PH2-004 durable task spine', () => {
   it('persists artifact references when completing a task', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'], await leaseFor(task.id))
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(task.id), ['art_result_1', 'art_result_2'])
     assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
   })
 
@@ -276,7 +276,7 @@ describe('PH2-004 durable task spine', () => {
     assert.match(queued.error, /Lease expired/)
 
     await assert.rejects(
-      () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, undefined, first!.lease_token!),
+      () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, first!.lease_token!),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
 
@@ -286,10 +286,10 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(second!.claim_generation, 2)
     assert.equal(second!.attempt, 2)
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'stale token' }, undefined, first!.lease_token!),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'stale token' }, first!.lease_token!),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
-    const done = await completeTask(task.id, 'agent_backend', { verdict: 'recovered' }, undefined, second!.lease_token!)
+    const done = await completeTask(task.id, 'agent_backend', { verdict: 'recovered' }, second!.lease_token!)
     assert.equal(done.status, 'completed')
     assert.equal(done.claim_generation, 2)
     assert.equal(done.lease_token, null)
@@ -335,7 +335,7 @@ describe('PH2-004 durable task spine', () => {
     await claimTask(task.id, 'agent_qa')
     const ownerLease = await leaseFor(task.id)
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, undefined, ownerLease),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, ownerLease),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     await assert.rejects(
@@ -347,7 +347,7 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(unchanged.owner_agent_id, 'agent_qa')
     assert.equal(unchanged.result, null)
     assert.equal(unchanged.error, null)
-    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, undefined, await leaseFor(task.id))
+    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(task.id))
     assert.equal(completed.status, 'completed')
   })
 
@@ -356,7 +356,7 @@ describe('PH2-004 durable task spine', () => {
     const input = { id, correlationId, title: 'replay after completion', instruction: 'immutable request', pipelineId }
     const created = await createTask(input)
     await claimTask(created.id, 'agent_qa')
-    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'], await leaseFor(created.id))
+    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(created.id), ['art_completed_output'])
     const replay = await createTask(input)
     assert.equal(replay.id, created.id)
     assert.equal(replay.status, 'completed')
