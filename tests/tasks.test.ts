@@ -265,13 +265,15 @@ describe('PH2-004 durable task spine', () => {
     const unrelatedStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [unrelated.id]) as any
     assert.equal(unrelatedStillActive.status, 'in_progress')
     const queued = await one(
-      `SELECT status, owner_agent_id, lease_token, lease_expires_at FROM agent_tasks WHERE id = $1`,
+      `SELECT status, owner_agent_id, lease_token, lease_expires_at, attempt, error FROM agent_tasks WHERE id = $1`,
       [task.id]
     ) as any
     assert.equal(queued.status, 'queued')
     assert.equal(queued.owner_agent_id, null)
     assert.equal(queued.lease_token, null)
     assert.equal(queued.lease_expires_at, null)
+    assert.equal(queued.attempt, 2, 'an expired execution must be counted as rework')
+    assert.match(queued.error, /Lease expired/)
 
     await assert.rejects(
       () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, undefined, first!.lease_token!),
@@ -282,6 +284,7 @@ describe('PH2-004 durable task spine', () => {
     assert.ok(second?.lease_token)
     assert.notEqual(second!.lease_token, first!.lease_token)
     assert.equal(second!.claim_generation, 2)
+    assert.equal(second!.attempt, 2)
     await assert.rejects(
       () => completeTask(task.id, 'agent_backend', { verdict: 'stale token' }, undefined, first!.lease_token!),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
