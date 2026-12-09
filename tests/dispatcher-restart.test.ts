@@ -30,27 +30,26 @@ describe('dispatcher process restart and lease recovery', () => {
 
     try {
       const first = run(`
-        import { migrate, query, one } from './src/db/index.ts'
+        import { randomUUID } from 'node:crypto'
+        import { migrate, query } from './src/db/index.ts'
         import { jobStages, openJob, JOB_RESOLUTION_PIPELINE_ID } from './src/agents/job-resolution.ts'
         import { claimTask } from './src/agents/tasks.ts'
         await migrate()
         const userId = 'restart-test-user'
         const wallet = '0x' + '7'.repeat(40)
-        await query('INSERT INTO users (id, wallet, role) VALUES ($1,$2,\'user\') ON CONFLICT (id) DO NOTHING', [userId, wallet])
+        await query("INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user') ON CONFLICT (id) DO NOTHING", [userId, wallet])
         for (const owner of [...new Set(jobStages().map((stage) => stage.owner))]) {
           await query(
-            `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
-             VALUES ($1,$2,$3,'execute only the assigned stage','stub-model',false,'none',100000,2,'active')
-             ON CONFLICT (id) DO NOTHING`,
+            "INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status) VALUES ($1,$2,$3,'execute only the assigned stage','stub-model',false,'none',100000,2,'active') ON CONFLICT (id) DO NOTHING",
             [owner, userId, owner]
           )
         }
-        const correlationId = 'restart-' + crypto.randomUUID()
+        const correlationId = 'restart-' + randomUUID()
         const opened = await openJob({ correlationId, title: 'process restart recovery' })
         if (opened.task.pipeline_id !== JOB_RESOLUTION_PIPELINE_ID) throw new Error('unexpected pipeline')
         const claimed = await claimTask(opened.task.id, jobStages()[0].owner)
         if (!claimed?.lease_token) throw new Error('initial process failed to claim the frontier')
-        await query('UPDATE agent_tasks SET lease_expires_at = now() - interval \'1 second\' WHERE id = $1', [claimed.id])
+        await query("UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [claimed.id])
         process.stdout.write(JSON.stringify({
           correlationId,
           taskId: claimed.id,
@@ -62,7 +61,7 @@ describe('dispatcher process restart and lease recovery', () => {
       const persisted = JSON.parse(first)
 
       const second = run(`
-        import { migrate, query, one } from './src/db/index.ts'
+        import { migrate, one } from './src/db/index.ts'
         import { completeTask } from './src/agents/tasks.ts'
         import { dispatchJob, readJob, jobStageIds } from './src/agents/job-resolution.ts'
         await migrate()
