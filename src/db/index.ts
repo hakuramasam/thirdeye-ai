@@ -145,8 +145,8 @@ export async function one(sql: string, params: any[] = []): Promise<any | null> 
 export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<QueryResult>) => Promise<T>): Promise<T> {
   if (hasPostgresDatabase()) {
     const run = async (client: any): Promise<T> => {
-      await client.query('BEGIN')
       try {
+        await client.query('BEGIN')
         const q = (sql: string, params: any[] = []) => client.query(sql, params)
         const out = await fn(q as any)
         await client.query('COMMIT')
@@ -174,6 +174,13 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
 
 let migrated = false
 
+/** Refuse to initialize the staging Worker against any database other than the intended Neon DB. */
+export function assertStagingDatabaseName(databaseName: unknown): void {
+  if (String(databaseName ?? '').trim() !== 'thirdeye_staging') {
+    throw new Error('STAGING_DB identity mismatch: expected database thirdeye_staging; refusing schema bootstrap')
+  }
+}
+
 /** Close process-local database resources for graceful shutdown and process-boundary tests. */
 export async function closeDatabase(): Promise<void> {
   if (pgPool) {
@@ -191,6 +198,12 @@ export async function closeDatabase(): Promise<void> {
 
 export async function migrate(): Promise<void> {
   if (migrated) return
+  // Verify the binding target before executing any DDL; a wrong writable database must never be
+  // silently initialized as this staging runtime.
+  if (workerDatabaseConfigured) {
+    const identity = await one('SELECT current_database() AS database_name') as { database_name?: string } | null
+    assertStagingDatabaseName(identity?.database_name)
+  }
   // Imported, not read from disk: a Worker has no filesystem, and readFileSync threw there while
   // the health endpoints still answered, so the app looked healthy and served 500s.
   const { SCHEMA_SQL: schema } = await import('./schemaText.js')
