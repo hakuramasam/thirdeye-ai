@@ -31,7 +31,7 @@ describe('dispatcher process restart and lease recovery', () => {
     try {
       const first = run(`
         import { randomUUID } from 'node:crypto'
-        import { migrate, query } from './src/db/index.ts'
+        import { migrate, query, closeDatabase } from './src/db/index.ts'
         import { jobStages, openJob, JOB_RESOLUTION_PIPELINE_ID } from './src/agents/job-resolution.ts'
         import { claimTask } from './src/agents/tasks.ts'
         await migrate()
@@ -50,6 +50,7 @@ describe('dispatcher process restart and lease recovery', () => {
         const claimed = await claimTask(opened.task.id, jobStages()[0].owner)
         if (!claimed?.lease_token) throw new Error('initial process failed to claim the frontier')
         await query('UPDATE agent_tasks SET lease_expires_at = NULL WHERE id = $1', [claimed.id])
+        await closeDatabase()
         process.stdout.write(JSON.stringify({
           correlationId,
           taskId: claimed.id,
@@ -61,7 +62,7 @@ describe('dispatcher process restart and lease recovery', () => {
       const persisted = JSON.parse(first)
 
       const second = run(`
-        import { migrate, one } from './src/db/index.ts'
+        import { migrate, one, closeDatabase } from './src/db/index.ts'
         import { completeTask } from './src/agents/tasks.ts'
         import { dispatchJob, readJob, jobStageIds } from './src/agents/job-resolution.ts'
         await migrate()
@@ -89,6 +90,7 @@ describe('dispatcher process restart and lease recovery', () => {
           throw new Error('release gate was not preserved')
         }
         if (rows.length !== jobStageIds().length - 1) throw new Error('unexpected persisted stage count')
+        await closeDatabase()
         process.stdout.write(JSON.stringify({
           staleRejected,
           rows: rows.length,
