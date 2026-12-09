@@ -6,12 +6,26 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
   it('uses STAGING_DB before Hono handles requests and refuses a missing binding', () => {
     const script = `
       import worker from './src/worker.ts'
+      import { assertStagingDatabaseName } from './src/db/index.ts'
+      assertStagingDatabaseName('thirdeye_staging')
+      let wrongDatabaseRejected = false
+      try { assertStagingDatabaseName('production') } catch { wrongDatabaseRejected = true }
+      if (!wrongDatabaseRejected) throw new Error('Worker accepted a non-staging database identity')
       const live = await worker.fetch(
         new Request('https://staging.example/api/livez'),
-        { STAGING_DB: { connectionString: 'postgres://worker:secret@hyperdrive.invalid:5432/staging' } }
+        { STAGING_DB: { connectionString: 'postgres://worker:secret@hyperdrive.invalid:5432/thirdeye_staging' } }
       )
       const liveBody = await live.json()
       if (liveBody.mode !== 'postgres') throw new Error('Worker did not select the Hyperdrive PostgreSQL adapter')
+
+      const malformed = await worker.fetch(
+        new Request('https://staging.example/api/agents'),
+        { STAGING_DB: { connectionString: 'not-a-postgres-url' } }
+      )
+      const malformedBody = await malformed.json()
+      if (malformed.status !== 503 || !malformedBody.error?.problems?.some((problem) => problem.name === 'STAGING_DB')) {
+        throw new Error('Malformed STAGING_DB did not produce a safe configuration refusal')
+      }
 
       const blocked = await worker.fetch(
         new Request('https://staging.example/api/agents'),
@@ -22,7 +36,11 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
       if (!blockedBody.error?.problems?.some((problem) => problem.name === 'STAGING_DB')) {
         throw new Error('Missing binding refusal did not identify STAGING_DB')
       }
-      process.stdout.write(JSON.stringify({ mode: liveBody.mode, missingBindingStatus: blocked.status }))
+      process.stdout.write(JSON.stringify({
+        mode: liveBody.mode,
+        malformedBindingStatus: malformed.status,
+        missingBindingStatus: blocked.status,
+      }))
     `
     const output = execFileSync(
       process.execPath,
@@ -33,6 +51,6 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
         env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', PREVIEW_DATABASE_URL: '', PGLITE_DIR: 'memory://' },
       }
     )
-    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)!), { mode: 'postgres', missingBindingStatus: 503 })
+    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)!), { mode: 'postgres', malformedBindingStatus: 503, missingBindingStatus: 503 })
   })
 })
