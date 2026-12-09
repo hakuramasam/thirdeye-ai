@@ -12,11 +12,36 @@ export type QueryResult = { rows: any[]; rowCount: number }
 
 let pglite: any = null
 let pgPool: any = null
+let runtimeDatabaseUrl = env.databaseUrl
+let workerDatabaseConfigured = false
+
+/**
+ * Install the Cloudflare Hyperdrive connection before the first request touches the database.
+ * The binding is deployment-scoped and must never change after the pool has been created.
+ */
+export function configureWorkerDatabase(connectionString: string): void {
+  const value = String(connectionString ?? '').trim()
+  if (!/^postgres(ql)?:\\/\\//i.test(value)) {
+    throw new Error('STAGING_DB Hyperdrive binding is missing a valid Postgres connection string')
+  }
+  if (pgPool && runtimeDatabaseUrl !== value) {
+    throw new Error('database binding cannot change after the PostgreSQL pool has been initialized')
+  }
+  if (workerDatabaseConfigured && runtimeDatabaseUrl !== value) {
+    throw new Error('database binding changed during the lifetime of this Worker')
+  }
+  runtimeDatabaseUrl = value
+  workerDatabaseConfigured = true
+}
+
+function hasPostgresDatabase(): boolean {
+  return Boolean(runtimeDatabaseUrl)
+}
 
 async function getPglite(): Promise<any> {
   if (!pglite) {
     const { PGlite } = await import('@electric-sql/pglite')
-    const location = env.databaseUrl ? null : (env.pgliteDir ?? 'memory://')
+    const location = hasPostgresDatabase() ? null : (env.pgliteDir ?? 'memory://')
     pglite = new PGlite(location!)
   }
   return pglite
@@ -26,17 +51,17 @@ async function getPool(): Promise<any> {
   if (!pgPool) {
     const pgMod: any = await import('pg')
     const pg = pgMod.default ?? pgMod
-    pgPool = new pg.Pool({ connectionString: env.databaseUrl, max: 5 })
+    pgPool = new pg.Pool({ connectionString: runtimeDatabaseUrl, max: 5 })
   }
   return pgPool
 }
 
 export function dbMode(): 'postgres' | 'pglite' {
-  return env.databaseUrl ? 'postgres' : 'pglite'
+  return hasPostgresDatabase() ? 'postgres' : 'pglite'
 }
 
 export async function query(sql: string, params: any[] = []): Promise<QueryResult> {
-  if (env.databaseUrl) {
+  if (hasPostgresDatabase()) {
     const pool = await getPool()
     const res: any = await pool.query(sql, params)
     // Multi-statement simple-query (migrate) returns an ARRAY of results.
@@ -96,7 +121,7 @@ export async function one(sql: string, params: any[] = []): Promise<any | null> 
 
 /** Run fn inside a transaction. q(sql, params) uses the same connection. */
 export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<QueryResult>) => Promise<T>): Promise<T> {
-  if (env.databaseUrl) {
+  if (hasPostgresDatabase()) {
     const pool = await getPool()
     const client = await pool.connect()
     try {
