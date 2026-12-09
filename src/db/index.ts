@@ -174,6 +174,21 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
 
 let migrated = false
 
+/** Close process-local database resources for graceful shutdown and process-boundary tests. */
+export async function closeDatabase(): Promise<void> {
+  if (pgPool) {
+    const pool = pgPool
+    pgPool = null
+    await pool.end()
+  }
+  if (pglite) {
+    const database = pglite
+    pglite = null
+    await database.close()
+  }
+  migrated = false
+}
+
 export async function migrate(): Promise<void> {
   if (migrated) return
   // Imported, not read from disk: a Worker has no filesystem, and readFileSync threw there while
