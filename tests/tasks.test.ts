@@ -17,6 +17,8 @@ const {
   newTaskId,
   TaskConflictError,
   claimNextTask,
+  renewTaskLease,
+  reclaimExpiredTasks,
 } = await import('../src/agents/tasks.js')
 
 /**
@@ -241,6 +243,58 @@ describe('PH2-004 durable task spine', () => {
        VALUES ($1,$2,'in progress but unowned','work','in_progress')`,
       [newTaskId(), correlationId]
     ))
+  })
+
+  it('reclaims expired leases and rejects stale workers with fencing tokens', async () => {
+    const task = await make()
+    const first = await claimTask(task.id, 'agent_qa')
+    assert.ok(first?.lease_token)
+    assert.equal(first!.claim_generation, 1)
+
+    await query(
+      `UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [task.id]
+    )
+    const reclaimed = await reclaimExpiredTasks(10)
+    assert.ok(reclaimed.some((row) => row.id === task.id))
+    const queued = await one(
+      `SELECT status, owner_agent_id, lease_token, lease_expires_at FROM agent_tasks WHERE id = $1`,
+      [task.id]
+    ) as any
+    assert.equal(queued.status, 'queued')
+    assert.equal(queued.owner_agent_id, null)
+    assert.equal(queued.lease_token, null)
+    assert.equal(queued.lease_expires_at, null)
+
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, undefined, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+
+    const second = await claimTask(task.id, 'agent_backend')
+    assert.ok(second?.lease_token)
+    assert.notEqual(second!.lease_token, first!.lease_token)
+    assert.equal(second!.claim_generation, 2)
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_backend', { verdict: 'stale token' }, undefined, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const done = await completeTask(task.id, 'agent_backend', { verdict: 'recovered' }, undefined, second!.lease_token!)
+    assert.equal(done.status, 'completed')
+    assert.equal(done.claim_generation, 2)
+    assert.equal(done.lease_token, null)
+  })
+
+  it('renews only the current unexpired lease', async () => {
+    const task = await make()
+    const claimed = await claimTask(task.id, 'agent_qa')
+    assert.ok(claimed?.lease_token)
+    const renewed = await renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 120_000)
+    assert.ok(new Date(renewed.lease_expires_at as any).getTime() > new Date(claimed!.lease_expires_at as any).getTime())
+    await assert.rejects(
+      () => renewTaskLease(task.id, 'agent_backend', claimed!.lease_token!, 120_000),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
   })
 
   it('lets concurrent queue workers claim different rows without double-claiming', async () => {
