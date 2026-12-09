@@ -234,6 +234,24 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal(await frontierStage(correlationId), null, 'a finished job has no frontier')
   })
 
+  it('rejects a supplied stale lease token instead of re-claiming a queued frontier', async () => {
+    const correlationId = nextCorrelation()
+    const { task } = await openJob({ correlationId, title: 'stale token after requeue' })
+    await assert.rejects(
+      () => advanceJob(task.id, { verdict: 'stale worker output' }, jobStages()[0].owner, 'expired-worker-token'),
+      (err: any) => err instanceof StageOrderError && err.code === 'not_in_progress'
+    )
+    const unchanged = await one(
+      'SELECT status, owner_agent_id, lease_token, lease_expires_at, claim_generation FROM agent_tasks WHERE id = $1',
+      [task.id]
+    ) as any
+    assert.equal(unchanged.status, 'queued')
+    assert.equal(unchanged.owner_agent_id, null)
+    assert.equal(unchanged.lease_token, null)
+    assert.equal(unchanged.lease_expires_at, null)
+    assert.equal(unchanged.claim_generation, 0)
+  })
+
   it('refuses a stage that jumps ahead of the frontier', async () => {
     const correlationId = nextCorrelation()
     const { task: intake } = await openJob({ correlationId, title: 'jump attempt' })
