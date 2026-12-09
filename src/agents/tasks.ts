@@ -179,7 +179,7 @@ export async function claimTask(id: string, ownerAgentId: string, leaseMs = DEFA
         SET status = 'in_progress',
             owner_agent_id = $2,
             lease_token = $3,
-            lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
+            lease_expires_at = clock_timestamp() + ($4::bigint * interval '1 millisecond'),
             claim_generation = claim_generation + 1,
             started_at = COALESCE(started_at, now()),
             updated_at = now()
@@ -210,7 +210,7 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
             completed_at = now(),
             updated_at = now()
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
-        AND lease_token = $5 AND lease_expires_at > now()
+        AND lease_token = $5 AND lease_expires_at > clock_timestamp()
       RETURNING *`,
     [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner, token]
   )) as AgentTaskRow | null
@@ -241,7 +241,7 @@ export async function failTask(id: string, ownerAgentId: string, error: string, 
             attempt = attempt + 1,
             updated_at = now()
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3
-        AND lease_token = $4 AND lease_expires_at > now()
+        AND lease_token = $4 AND lease_expires_at > clock_timestamp()
       RETURNING *`,
     [taskId, reason, owner, token]
   )) as AgentTaskRow | null
@@ -272,7 +272,7 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
         SET status = 'in_progress',
             owner_agent_id = $1,
             lease_token = $3,
-            lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
+            lease_expires_at = clock_timestamp() + ($4::bigint * interval '1 millisecond'),
             claim_generation = task.claim_generation + 1,
             started_at = COALESCE(task.started_at, now()),
             updated_at = now()
@@ -291,9 +291,9 @@ export async function renewTaskLease(id: string, ownerAgentId: string, leaseToke
   const token = required(leaseToken, 'the active lease token')
   const row = await one(
     `UPDATE agent_tasks
-        SET lease_expires_at = now() + ($4::bigint * interval '1 millisecond'), updated_at = now()
+        SET lease_expires_at = clock_timestamp() + ($4::bigint * interval '1 millisecond'), updated_at = now()
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $2
-        AND lease_token = $3 AND lease_expires_at > now()
+        AND lease_token = $3 AND lease_expires_at > clock_timestamp()
       RETURNING *`,
     [taskId, owner, token, validLeaseMs(leaseMs)]
   ) as AgentTaskRow | null
@@ -309,7 +309,7 @@ export async function reclaimExpiredTasks(limit = 25, pipelineId?: string | null
   const result = await query(
     `WITH expired AS (
        SELECT id FROM agent_tasks
-        WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+        WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= clock_timestamp()
           AND ($2::text IS NULL OR pipeline_id = $2)
         ORDER BY lease_expires_at, id
         LIMIT $1 FOR UPDATE SKIP LOCKED
@@ -320,7 +320,7 @@ export async function reclaimExpiredTasks(limit = 25, pipelineId?: string | null
             error = COALESCE(error, 'Lease expired; task requeued for recovery'), updated_at = now()
        FROM expired
       WHERE task.id = expired.id AND task.status = 'in_progress'
-        AND task.lease_expires_at <= now()
+        AND task.lease_expires_at <= clock_timestamp()
       RETURNING task.*`,
     [limit, pipelineId ?? null]
   )
