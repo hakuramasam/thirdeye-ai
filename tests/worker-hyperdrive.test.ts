@@ -11,17 +11,17 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
       let wrongDatabaseRejected = false
       try { assertStagingDatabaseName('production') } catch { wrongDatabaseRejected = true }
       if (!wrongDatabaseRejected) throw new Error('Worker accepted a non-staging database identity')
-      const contextObserved = await runWithWorkerDatabaseClient(async () => {
-        await Promise.resolve()
-        return hasWorkerDatabaseClientContext()
-      })
-      if (!contextObserved) throw new Error('Hyperdrive request context did not survive an async boundary')
       const live = await worker.fetch(
         new Request('https://staging.example/api/livez'),
         { STAGING_DB: { connectionString: 'postgres://worker:secret@hyperdrive.invalid:5432/thirdeye_staging' } }
       )
       const liveBody = await live.json()
       if (liveBody.mode !== 'postgres') throw new Error('Worker did not select the Hyperdrive PostgreSQL adapter')
+      const contextObserved = await runWithWorkerDatabaseClient(async () => {
+        await Promise.resolve()
+        return hasWorkerDatabaseClientContext()
+      })
+      if (!contextObserved) throw new Error('Hyperdrive request context did not survive an async boundary')
 
       const malformed = await worker.fetch(
         new Request('https://staging.example/api/agents'),
