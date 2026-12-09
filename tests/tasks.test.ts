@@ -296,7 +296,9 @@ describe('PH2-004 durable task spine', () => {
     const task = await make()
     const claimed = await claimTask(task.id, 'agent_qa')
     assert.ok(claimed?.lease_token)
-    const renewed = await renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 120_000)
+    // Renew from now() with a window longer than the claim's default 10-minute lease, so the
+    // renewed expiry must land strictly after the claimed one.
+    const renewed = await renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 900_000)
     assert.ok(new Date(renewed.lease_expires_at as any).getTime() > new Date(claimed!.lease_expires_at as any).getTime())
     await assert.rejects(
       () => renewTaskLease(task.id, 'agent_backend', claimed!.lease_token!, 120_000),
