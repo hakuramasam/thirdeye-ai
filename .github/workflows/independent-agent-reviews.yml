@@ -212,7 +212,7 @@ jobs:
             ['src/db/index.ts', /runWithWorkerDatabaseClient/, 'Hyperdrive must use one request-scoped client'],
             ['src/db/index.ts', /AsyncLocalStorage/, 'The request-scoped client must flow across async database operations'],
             ['src/worker.ts', /runWithWorkerDatabaseClient/, 'The Worker entrypoint must establish the request-scoped database context'],
-            ['src/db/index.ts', /binding cannot change after the PostgreSQL pool has been initialized/, 'Database target must not change after initialization'],
+            ['src/db/index.ts', /database binding cannot change after the Worker database client has been initialized/, 'Database target must not change after initialization'],
             ['src/db/index.ts', /lease_expires_at IS NULL/, 'Legacy in-progress tasks must be recovered during migration'],
             ['src/db/index.ts', /assertStagingDatabaseName/, 'Worker schema bootstrap must verify the staging database identity'],
             ['src/db/index.ts', /current_database\(\)/, 'Database identity must be checked before DDL'],
