@@ -102,6 +102,8 @@ jobs:
               '',
               ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
               '',
+              process.env.AUDIT_SUMMARY || 'No dependency audit report was produced.',
+              '',
               current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
             ].join('\n');
             await github.rest.checks.create({
@@ -143,7 +145,28 @@ jobs:
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
       - name: Dependency vulnerability audit
         id: audit
-        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high --json > npm-audit.json
+      - name: Summarize dependency findings
+        id: audit-summary
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync, existsSync } from 'node:fs';
+          let report = {};
+          try { if (existsSync('npm-audit.json')) report = JSON.parse(readFileSync('npm-audit.json', 'utf8')); } catch {}
+          const entries = Object.entries(report.vulnerabilities ?? {});
+          const counts = report.metadata?.vulnerabilities ?? {};
+          const severe = entries.filter(([, item]) => ['critical', 'high'].includes(item.severity));
+          const details = severe.slice(0, 20).map(([name, item]) => '- ' + name + ': ' + item.severity + ' (' + item.range + ')');
+          const summary = [
+            'Runtime dependency audit: ' + (report.error ? 'could not complete' : 'completed'),
+            'Counts: ' + JSON.stringify(counts),
+            ...details,
+            severe.length > 20 ? '- …and ' + (severe.length - 20) + ' more high/critical packages' : '',
+          ].filter(Boolean).join('\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'summary<<EOF\n' + summary + '\nEOF\n');
+          NODE
       - name: Diff whitespace and credential scan
         id: diff-scan
         run: |
@@ -196,6 +219,7 @@ jobs:
           JOB_OUTCOME: ${{ job.status }}
           INSTALL_OUTCOME: ${{ steps.install.outcome }}
           AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          AUDIT_SUMMARY: ${{ steps.audit-summary.outputs.summary }}
           DIFF_OUTCOME: ${{ steps.diff-scan.outcome }}
           INVARIANTS_OUTCOME: ${{ steps.invariants.outcome }}
         with:
