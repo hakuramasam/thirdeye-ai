@@ -160,10 +160,14 @@ jobs:
           import { readFileSync } from 'node:fs';
           const checks = [
             ['src/worker.ts', /STAGING_DB/, 'Worker must consume the Hyperdrive binding'],
-            ['src/worker.ts', /validateDatabase/, 'Worker must fail closed on missing binding'],
+            ['src/worker.ts', /validateDatabase/, 'Worker must validate the binding before configuring it'],
+            ['src/worker.ts', /could not configure the Hyperdrive database binding/, 'Malformed or changed bindings must produce a safe configuration refusal'],
             ['src/db/index.ts', /withWorkerClient/, 'Hyperdrive must use request-scoped clients'],
             ['src/db/index.ts', /binding cannot change after the PostgreSQL pool has been initialized/, 'Database target must not change after initialization'],
             ['src/db/index.ts', /lease_expires_at IS NULL/, 'Legacy in-progress tasks must be recovered during migration'],
+            ['src/db/index.ts', /assertStagingDatabaseName/, 'Worker schema bootstrap must verify the staging database identity'],
+            ['src/db/index.ts', /current_database\(\)/, 'Database identity must be checked before DDL'],
+            ['src/db/index.ts', /try \{\s*await client\.query\('BEGIN'\)/, 'Transaction start must be protected by rollback cleanup'],
             ['src/agents/tasks.ts', /lease_token = \$5 AND lease_expires_at > now\(\)/, 'Completion/failure must be fenced by the active lease'],
             ['src/agents/tasks.ts', /attempt = attempt \+ 1/, 'Recovered attempts must be counted as rework'],
             ['src/agents/job-resolution.ts', /reclaimExpiredTasks\(25, JOB_RESOLUTION_PIPELINE_ID\)/, 'Recovery must remain pipeline-scoped'],
