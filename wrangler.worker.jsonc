@@ -2,7 +2,7 @@
   // Staging Worker entrypoint. STAGING_DB is the existing staging-only Hyperdrive config.
   // Deployed manually only after staging verification and explicit release approval.
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "thirdeye-ai",
+  "name": "thirdeye-ai-staging",
   "main": "src/worker.ts",
   "compatibility_date": "2026-11-23",
   "compatibility_flags": ["nodejs_compat"],
