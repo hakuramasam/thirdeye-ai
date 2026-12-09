@@ -1,0 +1,38 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+
+describe('Cloudflare Hyperdrive Worker entrypoint', () => {
+  it('uses STAGING_DB before Hono handles requests and refuses a missing binding', () => {
+    const script = `
+      import worker from './src/worker.ts'
+      const live = await worker.fetch(
+        new Request('https://staging.example/api/livez'),
+        { STAGING_DB: { connectionString: 'postgres://worker:secret@hyperdrive.invalid:5432/staging' } }
+      )
+      const liveBody = await live.json()
+      if (liveBody.mode !== 'postgres') throw new Error('Worker did not select the Hyperdrive PostgreSQL adapter')
+
+      const blocked = await worker.fetch(
+        new Request('https://staging.example/api/agents'),
+        {}
+      )
+      const blockedBody = await blocked.json()
+      if (blocked.status !== 503) throw new Error('Worker did not fail closed without STAGING_DB')
+      if (!blockedBody.error?.problems?.some((problem) => problem.name === 'STAGING_DB')) {
+        throw new Error('Missing binding refusal did not identify STAGING_DB')
+      }
+      process.stdout.write(JSON.stringify({ mode: liveBody.mode, missingBindingStatus: blocked.status }))
+    `
+    const output = execFileSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', PREVIEW_DATABASE_URL: '', PGLITE_DIR: 'memory://' },
+      }
+    )
+    assert.deepEqual(JSON.parse(output), { mode: 'postgres', missingBindingStatus: 503 })
+  })
+})
