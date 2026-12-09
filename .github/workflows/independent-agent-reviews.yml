@@ -171,6 +171,7 @@ jobs:
             ['src/agents/tasks.ts', /lease_token = \$5 AND lease_expires_at > clock_timestamp\(\)/, 'Completion/failure must be fenced by wall-clock lease expiry'],
             ['src/agents/tasks.ts', /attempt = attempt \+ 1/, 'Recovered attempts must be counted as rework'],
             ['src/agents/job-resolution.ts', /reclaimExpiredTasks\(25, JOB_RESOLUTION_PIPELINE_ID, input\.correlationId\)/, 'Recovery must target the current job correlation'],
+            ['src/agents/job-resolution.ts', /if \(leaseToken != null\)/, 'A stale supplied token must not be ignored during re-claim'],
             ['tests/dispatcher-restart.test.ts', /then exits/, 'A real process-restart recovery test must exist'],
             ['wrangler.worker.jsonc', /"name": "thirdeye-ai-staging"/, 'Wrangler must target the dedicated staging Worker'],
             ['wrangler.worker.jsonc', /"binding": "STAGING_DB"/, 'Wrangler must bind the staging Hyperdrive resource'],
