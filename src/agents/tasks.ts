@@ -302,7 +302,7 @@ export async function renewTaskLease(id: string, ownerAgentId: string, leaseToke
 }
 
 /** Requeue expired in-flight work. The old token is cleared; the next claim gets a new fence. */
-export async function reclaimExpiredTasks(limit = 25): Promise<AgentTaskRow[]> {
+export async function reclaimExpiredTasks(limit = 25, pipelineId?: string | null): Promise<AgentTaskRow[]> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     throw new TaskConflictError('invalid_input', 'reclaim limit must be between 1 and 100')
   }
@@ -310,6 +310,7 @@ export async function reclaimExpiredTasks(limit = 25): Promise<AgentTaskRow[]> {
     `WITH expired AS (
        SELECT id FROM agent_tasks
         WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+          AND ($2::text IS NULL OR pipeline_id = $2)
         ORDER BY lease_expires_at, id
         LIMIT $1 FOR UPDATE SKIP LOCKED
      )
@@ -320,7 +321,7 @@ export async function reclaimExpiredTasks(limit = 25): Promise<AgentTaskRow[]> {
       WHERE task.id = expired.id AND task.status = 'in_progress'
         AND task.lease_expires_at <= now()
       RETURNING task.*`,
-    [limit]
+    [limit, pipelineId ?? null]
   )
   return result.rows as AgentTaskRow[]
 }
