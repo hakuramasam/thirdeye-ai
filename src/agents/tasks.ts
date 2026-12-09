@@ -57,6 +57,9 @@ export type AgentTaskRow = {
   updated_at: string | Date | null
   started_at: string | Date | null
   completed_at: string | Date | null
+  lease_token: string | null
+  lease_expires_at: string | Date | null
+  claim_generation: number
 }
 
 export type CreateTaskInput = {
@@ -88,6 +91,19 @@ export class TaskConflictError extends Error {
     this.code = code
     this.status = status
   }
+}
+
+export const DEFAULT_TASK_LEASE_MS = 10 * 60 * 1000
+
+function newLeaseToken(): string {
+  return randomBytes(24).toString('hex')
+}
+
+function validLeaseMs(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1_000 || value > 60 * 60 * 1000) {
+    throw new TaskConflictError('invalid_input', 'lease duration must be between 1000 and 3600000 milliseconds')
+  }
+  return value
 }
 
 export function newTaskId(): string {
@@ -154,18 +170,22 @@ export async function createTask(input: CreateTaskInput): Promise<AgentTaskRow> 
  * caller should go look for another job. started_at keeps the first claim, so a task that was
  * blocked and reclaimed still reports when work actually began.
  */
-export async function claimTask(id: string, ownerAgentId: string): Promise<AgentTaskRow | null> {
+export async function claimTask(id: string, ownerAgentId: string, leaseMs = DEFAULT_TASK_LEASE_MS): Promise<AgentTaskRow | null> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'an owner agent id')
+  const token = newLeaseToken()
   return (await one(
     `UPDATE agent_tasks
         SET status = 'in_progress',
             owner_agent_id = $2,
+            lease_token = $3,
+            lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
+            claim_generation = claim_generation + 1,
             started_at = COALESCE(started_at, now()),
             updated_at = now()
       WHERE id = $1 AND status IN ('queued','blocked')
       RETURNING *`,
-    [taskId, owner]
+    [taskId, owner, token, validLeaseMs(leaseMs)]
   )) as AgentTaskRow | null
 }
 
@@ -176,19 +196,23 @@ export async function claimTask(id: string, ownerAgentId: string): Promise<Agent
  * completed, or failed cannot be marked complete by a late caller. A refusal distinguishes a
  * missing row from a row in the wrong state, because those are different bugs.
  */
-export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[]): Promise<AgentTaskRow> {
+export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[], leaseToken?: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
+  const token = required(leaseToken, 'the active lease token')
   const row = (await one(
     `UPDATE agent_tasks
         SET status = 'completed',
+            lease_token = NULL,
+            lease_expires_at = NULL,
             result = $2::jsonb,
             artifacts = COALESCE($3::jsonb, artifacts),
             completed_at = now(),
             updated_at = now()
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+        AND lease_token = $5 AND lease_expires_at > now()
       RETURNING *`,
-    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner]
+    [taskId, JSON.stringify(result ?? null), artifacts === undefined ? null : JSON.stringify(artifacts), owner, token]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'complete')
@@ -203,19 +227,23 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
  * move it back to 'blocked' or 'queued' explicitly, which keeps "who asked for the retry" in the
  * audit trail rather than hidden inside a retry loop.
  */
-export async function failTask(id: string, ownerAgentId: string, error: string): Promise<AgentTaskRow> {
+export async function failTask(id: string, ownerAgentId: string, error: string, leaseToken?: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const reason = String(error ?? '').trim() || 'no reason recorded'
+  const token = required(leaseToken, 'the active lease token')
   const row = (await one(
     `UPDATE agent_tasks
         SET status = 'failed',
+            lease_token = NULL,
+            lease_expires_at = NULL,
             error = $2,
             attempt = attempt + 1,
             updated_at = now()
       WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $3
+        AND lease_token = $4 AND lease_expires_at > now()
       RETURNING *`,
-    [taskId, reason, owner]
+    [taskId, reason, owner, token]
   )) as AgentTaskRow | null
   if (row) return row
   throw await refusal(taskId, 'not_in_progress', 'fail')
@@ -225,8 +253,9 @@ export async function failTask(id: string, ownerAgentId: string, error: string):
  * Claim the next available task from the queue. The row lock and update live in one statement:
  * competing workers skip a row already locked by another claimant and cannot receive the same id.
  */
-export async function claimNextTask(ownerAgentId: string, pipelineId?: string | null): Promise<AgentTaskRow | null> {
+export async function claimNextTask(ownerAgentId: string, pipelineId?: string | null, leaseMs = DEFAULT_TASK_LEASE_MS): Promise<AgentTaskRow | null> {
   const owner = required(ownerAgentId, 'an owner agent id')
+  const token = newLeaseToken()
   return (await one(
     `WITH candidate AS (
        SELECT id
@@ -242,14 +271,58 @@ export async function claimNextTask(ownerAgentId: string, pipelineId?: string | 
      UPDATE agent_tasks AS task
         SET status = 'in_progress',
             owner_agent_id = $1,
+            lease_token = $3,
+            lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
+            claim_generation = task.claim_generation + 1,
             started_at = COALESCE(task.started_at, now()),
             updated_at = now()
        FROM candidate
       WHERE task.id = candidate.id
         AND task.status IN ('queued','blocked')
       RETURNING task.*`,
-    [owner, pipelineId ?? null]
+    [owner, pipelineId ?? null, token, validLeaseMs(leaseMs)]
   )) as AgentTaskRow | null
+}
+
+/** Renew a live lease. An expired or superseded worker cannot resurrect its authority. */
+export async function renewTaskLease(id: string, ownerAgentId: string, leaseToken: string, leaseMs = DEFAULT_TASK_LEASE_MS): Promise<AgentTaskRow> {
+  const taskId = required(id, 'an id')
+  const owner = required(ownerAgentId, 'the claimed owner agent id')
+  const token = required(leaseToken, 'the active lease token')
+  const row = await one(
+    `UPDATE agent_tasks
+        SET lease_expires_at = now() + ($4::bigint * interval '1 millisecond'), updated_at = now()
+      WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $2
+        AND lease_token = $3 AND lease_expires_at > now()
+      RETURNING *`,
+    [taskId, owner, token, validLeaseMs(leaseMs)]
+  ) as AgentTaskRow | null
+  if (row) return row
+  throw await refusal(taskId, 'not_in_progress', 'renew its lease')
+}
+
+/** Requeue expired in-flight work. The old token is cleared; the next claim gets a new fence. */
+export async function reclaimExpiredTasks(limit = 25): Promise<AgentTaskRow[]> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new TaskConflictError('invalid_input', 'reclaim limit must be between 1 and 100')
+  }
+  const result = await query(
+    `WITH expired AS (
+       SELECT id FROM agent_tasks
+        WHERE status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+        ORDER BY lease_expires_at, id
+        LIMIT $1 FOR UPDATE SKIP LOCKED
+     )
+     UPDATE agent_tasks AS task
+        SET status = 'queued', owner_agent_id = NULL, lease_token = NULL,
+            lease_expires_at = NULL, updated_at = now()
+       FROM expired
+      WHERE task.id = expired.id AND task.status = 'in_progress'
+        AND task.lease_expires_at <= now()
+      RETURNING task.*`,
+    [limit]
+  )
+  return result.rows as AgentTaskRow[]
 }
 
 /** Every task in one pipeline, oldest first, so a pipeline reads as the sequence it was. */
