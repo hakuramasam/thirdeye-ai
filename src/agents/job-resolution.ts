@@ -24,7 +24,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, failTask, reclaimExpiredTasks, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, reclaimExpiredTasks, DEFAULT_TASK_LEASE_MS, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -328,15 +328,16 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       const claimed = await q(
         `UPDATE agent_tasks
             SET status = 'in_progress', owner_agent_id = $2,
-                lease_token = $3, lease_expires_at = now() + interval '10 minutes',
+                lease_token = $3, lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
                 claim_generation = claim_generation + 1,
                 started_at = COALESCE(started_at, now()), updated_at = now()
           WHERE id = $1 AND status IN ('queued','blocked')
           RETURNING *`,
-        [current.id, accountableOwner, activeLeaseToken]
+        [current.id, accountableOwner, activeLeaseToken, DEFAULT_TASK_LEASE_MS]
       )
       if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
       current = claimed.rows[0] as AgentTaskRow
+    // The JS clock is only a fast-fail hint; the completion UPDATE below re-checks the lease with PostgreSQL now().
     } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner
       || !activeLeaseToken || current.lease_token !== activeLeaseToken
       || !current.lease_expires_at || new Date(current.lease_expires_at).getTime() <= Date.now()) {
