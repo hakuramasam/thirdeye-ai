@@ -247,6 +247,10 @@ describe('PH2-004 durable task spine', () => {
 
   it('reclaims expired leases and rejects stale workers with fencing tokens', async () => {
     const task = await make()
+    const unrelated = await make({ pipelineId: `pipe_unrelated_${randomUUID()}` })
+    const unrelatedClaim = await claimTask(unrelated.id, 'agent_backend')
+    assert.ok(unrelatedClaim?.lease_token)
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [unrelated.id])
     const first = await claimTask(task.id, 'agent_qa')
     assert.ok(first?.lease_token)
     assert.equal(first!.claim_generation, 1)
@@ -255,8 +259,11 @@ describe('PH2-004 durable task spine', () => {
       `UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
       [task.id]
     )
-    const reclaimed = await reclaimExpiredTasks(10)
+    const reclaimed = await reclaimExpiredTasks(10, pipelineId)
     assert.ok(reclaimed.some((row) => row.id === task.id))
+    assert.ok(!reclaimed.some((row) => row.id === unrelated.id), 'pipeline-scoped recovery must not reclaim unrelated work')
+    const unrelatedStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [unrelated.id]) as any
+    assert.equal(unrelatedStillActive.status, 'in_progress')
     const queued = await one(
       `SELECT status, owner_agent_id, lease_token, lease_expires_at FROM agent_tasks WHERE id = $1`,
       [task.id]
