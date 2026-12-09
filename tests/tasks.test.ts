@@ -32,7 +32,13 @@ describe('PH2-004 durable task spine', () => {
   const pipelineId = `pipe_tasks_${randomUUID()}`
   const created: string[] = []
 
-  async function leaseFor(id: string): Promise<string> {\n    const row = await one('SELECT lease_token FROM agent_tasks WHERE id = $1', [id]) as { lease_token: string | null } | null\n    assert.ok(row?.lease_token, 'claimed task must have a lease token')\n    return row.lease_token!\n  }\n\n  async function make(overrides: Record<string, unknown> = {}) {
+  async function leaseFor(id: string): Promise<string> {
+    const row = await one('SELECT lease_token FROM agent_tasks WHERE id = $1', [id]) as { lease_token: string | null } | null
+    assert.ok(row?.lease_token, 'claimed task must have a lease token')
+    return row.lease_token!
+  }
+
+  async function make(overrides: Record<string, unknown> = {}) {
     const row = await createTask({
       correlationId,
       title: 'verify the patch',
