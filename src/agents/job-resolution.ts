@@ -324,6 +324,9 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
     let current = row
     let activeLeaseToken = leaseToken ?? null
     if (current.status === 'queued' || current.status === 'blocked') {
+      if (leaseToken != null) {
+        throw new StageOrderError('not_in_progress', `task ${current.id} was requeued; a stale worker lease cannot claim it again`)
+      }
       activeLeaseToken = randomBytes(24).toString('hex')
       const claimed = await q(
         `UPDATE agent_tasks
@@ -406,7 +409,7 @@ export async function dispatchJob(
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
   // Recover only expired leases in this workflow before deciding whether its frontier is in flight.
-  await reclaimExpiredTasks(25, JOB_RESOLUTION_PIPELINE_ID)
+  await reclaimExpiredTasks(25, JOB_RESOLUTION_PIPELINE_ID, input.correlationId)
   let existingRows = await readJob(input.correlationId)
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
