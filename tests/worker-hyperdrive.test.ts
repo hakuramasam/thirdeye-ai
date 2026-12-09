@@ -33,6 +33,6 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
         env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', PREVIEW_DATABASE_URL: '', PGLITE_DIR: 'memory://' },
       }
     )
-    assert.deepEqual(JSON.parse(output.trim().split('\\n').at(-1)!), { mode: 'postgres', missingBindingStatus: 503 })
+    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)!), { mode: 'postgres', missingBindingStatus: 503 })
   })
 })
