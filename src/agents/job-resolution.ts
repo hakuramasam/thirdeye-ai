@@ -474,7 +474,7 @@ export async function dispatchJob(
     })
 
     if (result.status !== 'success') {
-      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed', claimed.lease_token ?? undefined)
+      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed', claimed.lease_token!)
       rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
