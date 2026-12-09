@@ -21,7 +21,7 @@ let workerDatabaseConfigured = false
  */
 export function configureWorkerDatabase(connectionString: string): void {
   const value = String(connectionString ?? '').trim()
-  if (!/^postgres(ql)?:\\/\\//i.test(value)) {
+  if (!/^postgres(ql)?:\/\//i.test(value)) {
     throw new Error('STAGING_DB Hyperdrive binding is missing a valid Postgres connection string')
   }
   if (pgPool && runtimeDatabaseUrl !== value) {
