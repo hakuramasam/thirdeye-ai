@@ -186,7 +186,7 @@ describe('PH2-005 job resolution queue', () => {
     const walked: string[] = [ids[0]]
     for (let cursor = nextStageId(ids[0]); cursor; cursor = nextStageId(cursor)) walked.push(cursor)
     assert.deepEqual(walked, ids)
-    assert.equal(advanceJob.length, 3, 'advanceJob accepts (taskId, output, ownerAgentId): ownership is explicit and no target-stage argument exists')
+    assert.equal(advanceJob.length, 4, 'advanceJob accepts (taskId, output, ownerAgentId, leaseToken): ownership is fenced and no target-stage argument exists')
 
     assert.throws(
       () => nextStageId('not_a_stage'),
