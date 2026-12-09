@@ -32,7 +32,7 @@ describe('PH2-004 durable task spine', () => {
   const pipelineId = `pipe_tasks_${randomUUID()}`
   const created: string[] = []
 
-  async function make(overrides: Record<string, unknown> = {}) {
+  async function leaseFor(id: string): Promise<string> {\n    const row = await one('SELECT lease_token FROM agent_tasks WHERE id = $1', [id]) as { lease_token: string | null } | null\n    assert.ok(row?.lease_token, 'claimed task must have a lease token')\n    return row.lease_token!\n  }\n\n  async function make(overrides: Record<string, unknown> = {}) {
     const row = await createTask({
       correlationId,
       title: 'verify the patch',
@@ -105,7 +105,7 @@ describe('PH2-004 durable task spine', () => {
   it('completes an in_progress task and stores the result', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 })
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 }, undefined, await leaseFor(task.id))
     assert.equal(done.status, 'completed')
     assert.deepEqual(done.result, { verdict: 'pass', tests: 12 })
     assert.ok(done.completed_at, 'completion must stamp completed_at')
@@ -118,7 +118,7 @@ describe('PH2-004 durable task spine', () => {
   it('refuses to complete a queued task', async () => {
     const task = await make()
     await assert.rejects(
-      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }),
+      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }, undefined, 'invalid-lease'),
       (err: any) => {
         assert.ok(err instanceof TaskConflictError)
         assert.equal(err.code, 'not_in_progress')
@@ -135,7 +135,7 @@ describe('PH2-004 durable task spine', () => {
   it('records a failure and increments the attempt counter', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12')
+    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12', await leaseFor(task.id))
     assert.equal(failed.status, 'failed')
     assert.equal(failed.error, 'focused suite failed: 2 of 12')
     assert.equal(failed.attempt, 2, 'a failed attempt must be counted as rework')
@@ -188,23 +188,23 @@ describe('PH2-004 durable task spine', () => {
   it('persists artifact references when completing a task', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'], await leaseFor(task.id))
     assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
   })
 
   it('only fails a task after it has been claimed, and cannot fail it twice', async () => {
     const task = await make()
     await assert.rejects(
-      () => failTask(task.id, 'agent_qa', 'must not fail queued work'),
+      () => failTask(task.id, 'agent_qa', 'must not fail queued work', 'invalid-lease'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const untouched = await one('SELECT status, attempt FROM agent_tasks WHERE id = $1', [task.id]) as any
     assert.equal(untouched.status, 'queued')
     assert.equal(untouched.attempt, 1)
     await claimTask(task.id, 'agent_qa')
-    await failTask(task.id, 'agent_qa', 'first attempt failed')
+    await failTask(task.id, 'agent_qa', 'first attempt failed', await leaseFor(task.id))
     await assert.rejects(
-      () => failTask(task.id, 'agent_qa', 'duplicate failure'),
+      () => failTask(task.id, 'agent_qa', 'duplicate failure', 'expired-lease'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const failed = await one('SELECT status, attempt, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -262,11 +262,11 @@ describe('PH2-004 durable task spine', () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, undefined, await leaseFor(task.id)),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     await assert.rejects(
-      () => failTask(task.id, 'agent_backend', 'forged failure'),
+      () => failTask(task.id, 'agent_backend', 'forged failure', await leaseFor(task.id)),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const unchanged = await one('SELECT status, owner_agent_id, result, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -274,7 +274,7 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(unchanged.owner_agent_id, 'agent_qa')
     assert.equal(unchanged.result, null)
     assert.equal(unchanged.error, null)
-    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' })
+    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, undefined, await leaseFor(task.id))
     assert.equal(completed.status, 'completed')
   })
 
@@ -283,7 +283,7 @@ describe('PH2-004 durable task spine', () => {
     const input = { id, correlationId, title: 'replay after completion', instruction: 'immutable request', pipelineId }
     const created = await createTask(input)
     await claimTask(created.id, 'agent_qa')
-    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'])
+    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'], await leaseFor(created.id))
     const replay = await createTask(input)
     assert.equal(replay.id, created.id)
     assert.equal(replay.status, 'completed')
