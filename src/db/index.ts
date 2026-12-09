@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { env } from '../lib/env.js'
 
 /**
@@ -15,6 +16,8 @@ let pgPool: any = null
 let runtimeDatabaseUrl = env.databaseUrl
 let workerDatabaseConfigured = false
 let workerDatabaseClientUsed = false
+type WorkerDatabaseContext = { client: any; connected: Promise<void> | null }
+const workerDatabaseContext = new AsyncLocalStorage<WorkerDatabaseContext>()
 
 /**
  * Install the Cloudflare Hyperdrive connection before the first request touches the database.
@@ -58,20 +61,28 @@ async function getPool(): Promise<any> {
 }
 
 /**
- * Hyperdrive owns the upstream pool. Use a short-lived node-postgres Client for each Worker
- * database operation rather than retaining a socket in a module-global Pool across invocations.
+ * Hyperdrive owns the upstream pool. Create one node-postgres Client per Worker invocation and
+ * share it across that invocation's database operations through AsyncLocalStorage. Cloudflare
+ * cleans up the edge client at request end; no module-global socket pool or client.end() is used.
  */
-async function withWorkerClient<T>(fn: (client: any) => Promise<T>): Promise<T> {
+export async function runWithWorkerDatabaseClient<T>(fn: () => Promise<T>): Promise<T> {
+  if (!workerDatabaseConfigured) throw new Error('STAGING_DB is not configured for this Worker')
   const pgMod: any = await import('pg')
   const pg = pgMod.default ?? pgMod
-  const client = new pg.Client({ connectionString: runtimeDatabaseUrl })
-  workerDatabaseClientUsed = true
-  await client.connect()
-  try {
-    return await fn(client)
-  } finally {
-    await client.end().catch(() => {})
+  const context: WorkerDatabaseContext = {
+    client: new pg.Client({ connectionString: runtimeDatabaseUrl }),
+    connected: null,
   }
+  workerDatabaseClientUsed = true
+  return workerDatabaseContext.run(context, fn)
+}
+
+async function getWorkerDatabaseClient(): Promise<any> {
+  const context = workerDatabaseContext.getStore()
+  if (!context) throw new Error('Worker database operation occurred outside its request context')
+  if (!context.connected) context.connected = context.client.connect()
+  await context.connected
+  return context.client
 }
 
 export function dbMode(): 'postgres' | 'pglite' {
@@ -89,7 +100,7 @@ export async function query(sql: string, params: any[] = []): Promise<QueryResul
       }
       return { rows: res.rows ?? [], rowCount: res.rowCount ?? (res.rows ?? []).length }
     }
-    if (workerDatabaseConfigured) return withWorkerClient(execute)
+    if (workerDatabaseConfigured) return execute(await getWorkerDatabaseClient())
     const pool = await getPool()
     return execute(pool)
   }
@@ -156,7 +167,7 @@ export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<Que
         throw e
       }
     }
-    if (workerDatabaseConfigured) return withWorkerClient(run)
+    if (workerDatabaseConfigured) return run(await getWorkerDatabaseClient())
     const pool = await getPool()
     const client = await pool.connect()
     try {
