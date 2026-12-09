@@ -1,5 +1,5 @@
 import app from './app.js'
-import { configureWorkerDatabase } from './db/index.js'
+import { configureWorkerDatabase, runWithWorkerDatabaseClient } from './db/index.js'
 import { configProblems, secretProblems, env } from './lib/env.js'
 import { validateDatabase } from './lib/security.js'
 
@@ -35,6 +35,12 @@ export default {
     }
     configProblems.splice(0, configProblems.length, ...secretProblems, ...databaseProblems)
 
+    // Liveness must remain independent of database reachability. All other requests share one
+    // lazily connected pg.Client for the lifetime of this Worker invocation.
+    const path = new URL(request.url).pathname
+    if (configProblems.length === 0 && path !== '/api/livez') {
+      return runWithWorkerDatabaseClient(() => app.fetch(request))
+    }
     return app.fetch(request)
   },
 }
