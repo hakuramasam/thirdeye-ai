@@ -49,7 +49,7 @@ describe('dispatcher process restart and lease recovery', () => {
         if (opened.task.pipeline_id !== JOB_RESOLUTION_PIPELINE_ID) throw new Error('unexpected pipeline')
         const claimed = await claimTask(opened.task.id, jobStages()[0].owner)
         if (!claimed?.lease_token) throw new Error('initial process failed to claim the frontier')
-        await query("UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [claimed.id])
+        await query('UPDATE agent_tasks SET lease_expires_at = NULL WHERE id = $1', [claimed.id])
         process.stdout.write(JSON.stringify({
           correlationId,
           taskId: claimed.id,
@@ -82,7 +82,7 @@ describe('dispatcher process restart and lease recovery', () => {
         const rows = await readJob(input.correlationId)
         if (result.completed !== false) throw new Error('dispatcher crossed the owner-gated release stage')
         if (rows.length !== 8) throw new Error('dispatcher did not resume the same persisted job')
-        if (rows[0].status !== 'completed' || rows[0].claim_generation < 2) {
+        if (rows[0].status !== 'completed' || rows[0].claim_generation < 2 || rows[0].attempt !== 2) {
           throw new Error('expired frontier was not reclaimed and re-claimed after restart')
         }
         if (rows[7].stage_id !== 'release' || rows[7].status !== 'queued') {
