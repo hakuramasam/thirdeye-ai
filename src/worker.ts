@@ -17,16 +17,22 @@ type WorkerBindings = {
 export default {
   async fetch(request: Request, bindings: WorkerBindings): Promise<Response> {
     const connectionString = bindings?.STAGING_DB?.connectionString ?? ''
-    if (connectionString) {
-      configureWorkerDatabase(connectionString)
-    }
-
     const databaseProblems = validateDatabase({
       databaseUrl: connectionString,
       databaseUrlVar: 'STAGING_DB',
       isServerless: true,
       nodeEnv: env.nodeEnv,
     })
+
+    // Validate first so malformed bindings produce the same safe 503 diagnostic as a missing
+    // binding. Never let a connection string or driver exception escape through a public 500.
+    if (databaseProblems.length === 0) {
+      try {
+        configureWorkerDatabase(connectionString)
+      } catch {
+        databaseProblems.push({ name: 'STAGING_DB', problem: 'could not configure the Hyperdrive database binding' })
+      }
+    }
     configProblems.splice(0, configProblems.length, ...secretProblems, ...databaseProblems)
 
     return app.fetch(request)
