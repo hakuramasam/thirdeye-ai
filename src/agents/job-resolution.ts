@@ -328,7 +328,7 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       const claimed = await q(
         `UPDATE agent_tasks
             SET status = 'in_progress', owner_agent_id = $2,
-                lease_token = $3, lease_expires_at = now() + ($4::bigint * interval '1 millisecond'),
+                lease_token = $3, lease_expires_at = clock_timestamp() + ($4::bigint * interval '1 millisecond'),
                 claim_generation = claim_generation + 1,
                 started_at = COALESCE(started_at, now()), updated_at = now()
           WHERE id = $1 AND status IN ('queued','blocked')
@@ -337,10 +337,11 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       )
       if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
       current = claimed.rows[0] as AgentTaskRow
-    // The JS clock is only a fast-fail hint; the completion UPDATE below re-checks the lease with PostgreSQL now().
+    // Never compare lease expiry against the Worker clock. PostgreSQL checks clock_timestamp()
+    // in the completion UPDATE after any row-lock wait, so clock skew cannot grant or reject authority.
     } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner
       || !activeLeaseToken || current.lease_token !== activeLeaseToken
-      || !current.lease_expires_at || new Date(current.lease_expires_at).getTime() <= Date.now()) {
+      || !current.lease_expires_at) {
       throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under the supplied live owner lease`)
     }
 
@@ -359,7 +360,7 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
               lease_token = NULL, lease_expires_at = NULL,
               completed_at = now(), updated_at = now()
         WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
-          AND lease_token = $5 AND lease_expires_at > now()
+          AND lease_token = $5 AND lease_expires_at > clock_timestamp()
         RETURNING *`,
       [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner, activeLeaseToken]
     )
