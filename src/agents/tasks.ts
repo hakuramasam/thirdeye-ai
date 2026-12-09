@@ -316,7 +316,8 @@ export async function reclaimExpiredTasks(limit = 25, pipelineId?: string | null
      )
      UPDATE agent_tasks AS task
         SET status = 'queued', owner_agent_id = NULL, lease_token = NULL,
-            lease_expires_at = NULL, updated_at = now()
+            lease_expires_at = NULL, attempt = attempt + 1,
+            error = COALESCE(error, 'Lease expired; task requeued for recovery'), updated_at = now()
        FROM expired
       WHERE task.id = expired.id AND task.status = 'in_progress'
         AND task.lease_expires_at <= now()
