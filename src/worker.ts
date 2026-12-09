@@ -39,7 +39,7 @@ export default {
     // lazily connected pg.Client for the lifetime of this Worker invocation.
     const path = new URL(request.url).pathname
     if (configProblems.length === 0 && path !== '/api/livez') {
-      return runWithWorkerDatabaseClient(() => app.fetch(request))
+      return runWithWorkerDatabaseClient(async () => await app.fetch(request))
     }
     return app.fetch(request)
   },
