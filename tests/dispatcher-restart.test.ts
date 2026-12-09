@@ -68,7 +68,7 @@ describe('dispatcher process restart and lease recovery', () => {
         const input = ${JSON.stringify(persisted)}
         let staleRejected = false
         try {
-          await completeTask(input.taskId, input.ownerId, { stale: true }, [], input.leaseToken)
+          await completeTask(input.taskId, input.ownerId, { stale: true }, input.leaseToken, [])
         } catch (error) {
           staleRejected = error?.code === 'not_in_progress'
         }
