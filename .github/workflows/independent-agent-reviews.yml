@@ -1,0 +1,222 @@
+name: independent-agent-reviews
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: number
+      target_sha:
+        description: Exact PR head SHA to review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: independent-agent-reviews-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
+      - name: Install dependencies
+        id: install
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Validate agent platform contracts
+        id: contracts
+        run: npm run agent:platforms:check
+      - name: Typecheck
+        id: typecheck
+        run: npm run typecheck
+      - name: Full test suite
+        id: tests
+        env:
+          DATABASE_URL: ''
+          DATABASE_URL_UNPOOLED: ''
+        run: npm test
+      - name: Publish exact-SHA QA check
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          CONTRACTS_OUTCOME: ${{ steps.contracts.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const currentSha = pr.data.head.sha;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              contracts: process.env.CONTRACTS_OUTCOME,
+              typecheck: process.env.TYPECHECK_OUTCOME,
+              tests: process.env.TESTS_OUTCOME,
+            };
+            const current = currentSha === targetSha;
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const conclusion = !current ? 'stale' : passed ? 'success' : 'failure';
+            const summary = [
+              'Reviewed target SHA: ' + targetSha,
+              'Live PR head SHA: ' + currentSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
+            ].join('\n');
+            await github.rest.checks.create({
+              owner, repo,
+              name: 'thirdeye-qa / independent-review',
+              head_sha: targetSha,
+              status: 'completed',
+              conclusion,
+              output: { title: 'Independent QA ' + conclusion, summary },
+            });
+
+  sentinel:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
+      - name: Install dependencies
+        id: install
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Dependency vulnerability audit
+        id: audit
+        run: npm audit --omit=dev --audit-level=high
+      - name: Diff whitespace and credential scan
+        id: diff-scan
+        run: |
+          git fetch origin main
+          git diff --check origin/main...${TARGET_SHA}
+          if git diff --unified=0 origin/main...${TARGET_SHA} | grep -nE '(sk-thirdeye-[A-Za-z0-9]{8,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,})'; then
+            echo "::error::A credential-shaped string appears in this diff."
+            exit 1
+          fi
+      - name: Verify runtime and lease security invariants
+        id: invariants
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const checks = [
+            ['src/worker.ts', /STAGING_DB/, 'Worker must consume the Hyperdrive binding'],
+            ['src/worker.ts', /validateDatabase/, 'Worker must fail closed on missing binding'],
+            ['src/db/index.ts', /withWorkerClient/, 'Hyperdrive must use request-scoped clients'],
+            ['src/db/index.ts', /binding cannot change after the PostgreSQL pool has been initialized/, 'Database target must not change after initialization'],
+            ['src/db/index.ts', /lease_expires_at IS NULL/, 'Legacy in-progress tasks must be recovered during migration'],
+            ['src/agents/tasks.ts', /lease_token = \$5 AND lease_expires_at > now\(\)/, 'Completion/failure must be fenced by the active lease'],
+            ['src/agents/tasks.ts', /attempt = attempt \+ 1/, 'Recovered attempts must be counted as rework'],
+            ['src/agents/job-resolution.ts', /reclaimExpiredTasks\(25, JOB_RESOLUTION_PIPELINE_ID\)/, 'Recovery must remain pipeline-scoped'],
+            ['tests/dispatcher-restart.test.ts', /process exits/, 'A real process-restart recovery test must exist'],
+            ['wrangler.worker.jsonc', /"binding": "STAGING_DB"/, 'Wrangler must bind the staging Hyperdrive resource'],
+            ['wrangler.worker.jsonc', /"compatibility_flags": \["nodejs_compat"\]/, 'Workers must enable Node.js compatibility for pg'],
+          ];
+          const failures = [];
+          for (const [file, pattern, message] of checks) {
+            if (!pattern.test(readFileSync(file, 'utf8'))) failures.push(file + ': ' + message);
+          }
+          if (failures.length) {
+            console.error(failures.join('\n'));
+            process.exit(1);
+          }
+          console.log('All ' + checks.length + ' security invariants passed.');
+          NODE
+      - name: Publish exact-SHA SENTINEL check
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          DIFF_OUTCOME: ${{ steps.diff-scan.outcome }}
+          INVARIANTS_OUTCOME: ${{ steps.invariants.outcome }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const currentSha = pr.data.head.sha;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              dependency_audit: process.env.AUDIT_OUTCOME,
+              diff_and_secret_scan: process.env.DIFF_OUTCOME,
+              security_invariants: process.env.INVARIANTS_OUTCOME,
+            };
+            const current = currentSha === targetSha;
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const conclusion = !current ? 'stale' : passed ? 'success' : 'failure';
+            const summary = [
+              'Reviewed target SHA: ' + targetSha,
+              'Live PR head SHA: ' + currentSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
+            ].join('\n');
+            await github.rest.checks.create({
+              owner, repo,
+              name: 'thirdeye-sentinel / security-review',
+              head_sha: targetSha,
+              status: 'completed',
+              conclusion,
+              output: { title: 'SENTINEL security review ' + conclusion, summary },
+            });
