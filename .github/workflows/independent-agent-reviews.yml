@@ -168,8 +168,8 @@ jobs:
       - name: Enforce dependency audit delta
         id: dependency-gate
         run: |
-          node --input-type=module <<'NODE'
           git fetch origin main
+          node --input-type=module <<'NODE'
           import { readFileSync, appendFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           let report;
