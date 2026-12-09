@@ -14,6 +14,7 @@ let pglite: any = null
 let pgPool: any = null
 let runtimeDatabaseUrl = env.databaseUrl
 let workerDatabaseConfigured = false
+let workerDatabaseClientUsed = false
 
 /**
  * Install the Cloudflare Hyperdrive connection before the first request touches the database.
@@ -24,7 +25,7 @@ export function configureWorkerDatabase(connectionString: string): void {
   if (!/^postgres(ql)?:\/\//i.test(value)) {
     throw new Error('STAGING_DB Hyperdrive binding is missing a valid Postgres connection string')
   }
-  if (pgPool && runtimeDatabaseUrl !== value) {
+  if ((pgPool || workerDatabaseClientUsed) && runtimeDatabaseUrl !== value) {
     throw new Error('database binding cannot change after the PostgreSQL pool has been initialized')
   }
   if (workerDatabaseConfigured && runtimeDatabaseUrl !== value) {
@@ -56,20 +57,41 @@ async function getPool(): Promise<any> {
   return pgPool
 }
 
+/**
+ * Hyperdrive owns the upstream pool. Use a short-lived node-postgres Client for each Worker
+ * database operation rather than retaining a socket in a module-global Pool across invocations.
+ */
+async function withWorkerClient<T>(fn: (client: any) => Promise<T>): Promise<T> {
+  const pgMod: any = await import('pg')
+  const pg = pgMod.default ?? pgMod
+  const client = new pg.Client({ connectionString: runtimeDatabaseUrl })
+  workerDatabaseClientUsed = true
+  await client.connect()
+  try {
+    return await fn(client)
+  } finally {
+    await client.end().catch(() => {})
+  }
+}
+
 export function dbMode(): 'postgres' | 'pglite' {
   return hasPostgresDatabase() ? 'postgres' : 'pglite'
 }
 
 export async function query(sql: string, params: any[] = []): Promise<QueryResult> {
   if (hasPostgresDatabase()) {
-    const pool = await getPool()
-    const res: any = await pool.query(sql, params)
-    // Multi-statement simple-query (migrate) returns an ARRAY of results.
-    if (Array.isArray(res)) {
-      const last = res[res.length - 1] ?? {}
-      return { rows: last.rows ?? [], rowCount: last.rowCount ?? 0 }
+    const execute = async (client: any): Promise<QueryResult> => {
+      const res: any = await client.query(sql, params)
+      // Multi-statement simple-query (migrate) returns an ARRAY of results.
+      if (Array.isArray(res)) {
+        const last = res[res.length - 1] ?? {}
+        return { rows: last.rows ?? [], rowCount: last.rowCount ?? 0 }
+      }
+      return { rows: res.rows ?? [], rowCount: res.rowCount ?? (res.rows ?? []).length }
     }
-    return { rows: res.rows ?? [], rowCount: res.rowCount ?? (res.rows ?? []).length }
+    if (workerDatabaseConfigured) return withWorkerClient(execute)
+    const pool = await getPool()
+    return execute(pool)
   }
   const db = await getPglite()
   const res = await db.query(sql, params)
@@ -122,17 +144,23 @@ export async function one(sql: string, params: any[] = []): Promise<any | null> 
 /** Run fn inside a transaction. q(sql, params) uses the same connection. */
 export async function tx<T>(fn: (q: (sql: string, params?: any[]) => Promise<QueryResult>) => Promise<T>): Promise<T> {
   if (hasPostgresDatabase()) {
+    const run = async (client: any): Promise<T> => {
+      await client.query('BEGIN')
+      try {
+        const q = (sql: string, params: any[] = []) => client.query(sql, params)
+        const out = await fn(q as any)
+        await client.query('COMMIT')
+        return out
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw e
+      }
+    }
+    if (workerDatabaseConfigured) return withWorkerClient(run)
     const pool = await getPool()
     const client = await pool.connect()
     try {
-      await client.query('BEGIN')
-      const q = (sql: string, params: any[] = []) => client.query(sql, params)
-      const out = await fn(q as any)
-      await client.query('COMMIT')
-      return out
-    } catch (e) {
-      await client.query('ROLLBACK').catch(() => {})
-      throw e
+      return await run(client)
     } finally {
       client.release()
     }
