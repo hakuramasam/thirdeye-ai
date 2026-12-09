@@ -162,7 +162,7 @@ jobs:
             ['src/agents/tasks.ts', /lease_token = \$5 AND lease_expires_at > now\(\)/, 'Completion/failure must be fenced by the active lease'],
             ['src/agents/tasks.ts', /attempt = attempt \+ 1/, 'Recovered attempts must be counted as rework'],
             ['src/agents/job-resolution.ts', /reclaimExpiredTasks\(25, JOB_RESOLUTION_PIPELINE_ID\)/, 'Recovery must remain pipeline-scoped'],
-            ['tests/dispatcher-restart.test.ts', /process exits/, 'A real process-restart recovery test must exist'],
+            ['tests/dispatcher-restart.test.ts', /then exits/, 'A real process-restart recovery test must exist'],
             ['wrangler.worker.jsonc', /"binding": "STAGING_DB"/, 'Wrangler must bind the staging Hyperdrive resource'],
             ['wrangler.worker.jsonc', /"compatibility_flags": \["nodejs_compat"\]/, 'Workers must enable Node.js compatibility for pg'],
           ];
