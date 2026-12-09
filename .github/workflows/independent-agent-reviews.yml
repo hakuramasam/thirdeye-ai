@@ -169,7 +169,9 @@ jobs:
         id: dependency-gate
         run: |
           node --input-type=module <<'NODE'
-          import { readFileSync, execFileSync } from 'node:fs';
+          git fetch origin main
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
           let report;
           try { report = JSON.parse(readFileSync('npm-audit.json', 'utf8')); }
           catch { console.error('Dependency audit did not produce valid JSON.'); process.exit(1); }
@@ -186,7 +188,7 @@ jobs:
           const delta = changed
             ? 'Dependency manifests changed; no high/critical findings were reported.'
             : 'No dependency manifests changed; reported high/critical findings are existing repository baseline debt, not introduced by this PR.';
-          require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'delta=' + delta + '\\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'delta=' + delta + '\n');
           console.log(delta);
           NODE
       - name: Diff whitespace and credential scan
