@@ -77,6 +77,11 @@ export async function runWithWorkerDatabaseClient<T>(fn: () => Promise<T>): Prom
   return workerDatabaseContext.run(context, fn)
 }
 
+/** Exposed for lifecycle tests; application code should use query()/tx() instead. */
+export function hasWorkerDatabaseClientContext(): boolean {
+  return Boolean(workerDatabaseContext.getStore())
+}
+
 async function getWorkerDatabaseClient(): Promise<any> {
   const context = workerDatabaseContext.getStore()
   if (!context) throw new Error('Worker database operation occurred outside its request context')
