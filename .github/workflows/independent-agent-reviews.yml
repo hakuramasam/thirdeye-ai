@@ -266,7 +266,7 @@ jobs:
             };
             const current = currentSha === targetSha;
             const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
-            const conclusion = !current ? 'stale' : passed ? 'success' : 'failure';
+            const conclusion = !current ? 'cancelled' : passed ? 'success' : 'failure';
             const summary = [
               'Reviewed target SHA: ' + targetSha,
               'Live PR head SHA: ' + currentSha,
