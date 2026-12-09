@@ -29,7 +29,7 @@ export function configureWorkerDatabase(connectionString: string): void {
     throw new Error('STAGING_DB Hyperdrive binding is missing a valid Postgres connection string')
   }
   if ((pgPool || workerDatabaseClientUsed) && runtimeDatabaseUrl !== value) {
-    throw new Error('database binding cannot change after the PostgreSQL pool has been initialized')
+    throw new Error('database binding cannot change after the Worker database client has been initialized')
   }
   if (workerDatabaseConfigured && runtimeDatabaseUrl !== value) {
     throw new Error('database binding changed during the lifetime of this Worker')
