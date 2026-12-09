@@ -57,8 +57,8 @@ describe('PH2-004 durable task spine', () => {
   })
 
   after(async () => {
-    await query(`DELETE FROM agent_tasks WHERE correlation_id = $1`, [correlationId])
-    const left = (await one(`SELECT count(*)::int AS n FROM agent_tasks WHERE correlation_id = $1`, [correlationId])) as { n: number }
+    await query(`DELETE FROM agent_tasks WHERE correlation_id = $1 OR id = ANY($2::text[])`, [correlationId, created])
+    const left = (await one(`SELECT count(*)::int AS n FROM agent_tasks WHERE correlation_id = $1 OR id = ANY($2::text[])`, [correlationId, created])) as { n: number }
     assert.equal(left.n, 0, 'the test should clean up after itself')
   })
 
@@ -248,7 +248,11 @@ describe('PH2-004 durable task spine', () => {
   it('reclaims expired leases and rejects stale workers with fencing tokens', async () => {
     const task = await make()
     const unrelated = await make({ pipelineId: `pipe_unrelated_${randomUUID()}` })
+    const otherJob = await make({ correlationId: `corr_other_job_${randomUUID()}` })
     const unrelatedClaim = await claimTask(unrelated.id, 'agent_backend')
+    const otherJobClaim = await claimTask(otherJob.id, 'agent_architect')
+    assert.ok(otherJobClaim?.lease_token)
+    await query(`UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`, [otherJob.id])
     assert.ok(unrelatedClaim?.lease_token)
     await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [unrelated.id])
     const first = await claimTask(task.id, 'agent_qa')
@@ -271,8 +275,11 @@ describe('PH2-004 durable task spine', () => {
     const reclaimed = await reclaimExpiredTasks(10, pipelineId, correlationId)
     assert.ok(reclaimed.some((row) => row.id === task.id))
     assert.ok(!reclaimed.some((row) => row.id === unrelated.id), 'pipeline-scoped recovery must not reclaim unrelated work')
+    assert.ok(!reclaimed.some((row) => row.id === otherJob.id), 'job-scoped recovery must not reclaim another correlation in the same pipeline')
     const unrelatedStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [unrelated.id]) as any
+    const otherJobStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [otherJob.id]) as any
     assert.equal(unrelatedStillActive.status, 'in_progress')
+    assert.equal(otherJobStillActive.status, 'in_progress')
     const queued = await one(
       `SELECT status, owner_agent_id, lease_token, lease_expires_at, attempt, error FROM agent_tasks WHERE id = $1`,
       [task.id]
