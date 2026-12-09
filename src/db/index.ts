@@ -132,5 +132,14 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
+  const taskSchema = await one(
+    `SELECT count(*)::int AS column_count
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'agent_tasks'
+        AND column_name IN ('id','correlation_id','status','owner_agent_id','lease_token','lease_expires_at','claim_generation')`
+  ) as { column_count: number } | null
+  if (!taskSchema || Number(taskSchema.column_count) !== 7) {
+    throw new Error('database schema mismatch: public.agent_tasks is missing required lifecycle columns; verify the staging database binding and schema migration')
+  }
   migrated = true
 }
