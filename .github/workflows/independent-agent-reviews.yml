@@ -102,10 +102,6 @@ jobs:
               '',
               ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
               '',
-              process.env.AUDIT_SUMMARY || 'No dependency audit report was produced.',
-              '',
-              '',
-              '',
               current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
             ].join('\n');
             await github.rest.checks.create({
@@ -246,6 +242,8 @@ jobs:
               'Live PR head SHA: ' + currentSha,
               '',
               ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              process.env.AUDIT_SUMMARY || 'No dependency audit report was produced.',
               '',
               current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
             ].join('\n');
