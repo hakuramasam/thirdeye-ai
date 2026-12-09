@@ -256,10 +256,19 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(first!.claim_generation, 1)
 
     await query(
-      `UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+      `UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`,
       [task.id]
     )
-    const reclaimed = await reclaimExpiredTasks(10, pipelineId)
+    // Prove the SQL lease fence rejects the matching owner/token while the row is still in_progress.
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_qa', { verdict: 'expired lease' }, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await assert.rejects(
+      () => failTask(task.id, 'agent_qa', 'expired lease', first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const reclaimed = await reclaimExpiredTasks(10, pipelineId, correlationId)
     assert.ok(reclaimed.some((row) => row.id === task.id))
     assert.ok(!reclaimed.some((row) => row.id === unrelated.id), 'pipeline-scoped recovery must not reclaim unrelated work')
     const unrelatedStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [unrelated.id]) as any
@@ -305,6 +314,11 @@ describe('PH2-004 durable task spine', () => {
     assert.ok(new Date(renewed.lease_expires_at as any).getTime() > new Date(claimed!.lease_expires_at as any).getTime())
     await assert.rejects(
       () => renewTaskLease(task.id, 'agent_backend', claimed!.lease_token!, 120_000),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await query(`UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`, [task.id])
+    await assert.rejects(
+      () => renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 120_000),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
   })
