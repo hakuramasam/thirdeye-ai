@@ -185,6 +185,16 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
+  // Rows created before lease columns existed cannot be reclaimed by an expiry predicate.
+  // Requeue them once during migration, fencing the legacy owner and counting the interrupted pass.
+  await query(
+    `UPDATE agent_tasks
+        SET status = 'queued', owner_agent_id = NULL, lease_token = NULL, lease_expires_at = NULL,
+            attempt = attempt + 1,
+            error = COALESCE(error, 'Recovered legacy in-progress task without a lease expiry during schema migration'),
+            updated_at = now()
+      WHERE status = 'in_progress' AND (lease_token IS NULL OR lease_expires_at IS NULL)`
+  )
   const taskSchema = await one(
     `SELECT count(*)::int AS column_count
        FROM information_schema.columns
