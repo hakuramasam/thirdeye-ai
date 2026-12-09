@@ -1,3 +1,6 @@
+delete process.env.PREVIEW_DATABASE_URL
+delete process.env.DATABASE_URL
+delete process.env.DATABASE_URL_UNPOOLED
 process.env.PGLITE_DIR = 'memory://'
 
 import { describe, it, before } from 'node:test'
@@ -152,4 +155,223 @@ describe('PH2-003 addressable artifacts', () => {
     assert.match(describeArtifact(childArtifact), /^art_[0-9a-f]{20} \(report/)
     assert.match(describeArtifact(childArtifact), /kB\)$/)
   })
+
+  it('dispatches read_artifact through the built-in owner-scoped reader and normalizes invalid pagination', async () => {
+    const payload = 'QA handoff evidence: the complete artifact must reach the reader.'
+    const stored = await storeArtifact({
+      userId: user.id,
+      kind: 'test_report',
+      content: payload,
+      correlationId: `runner-read-${randomUUID()}`,
+      createdBy: 'QA',
+    })
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'DOCS','read handoffs','stub-model',false,'none',100000,3) RETURNING *`,
+      [`tdt_read_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const calls: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        calls.push(params)
+        if (calls.length === 1) {
+          return {
+            content: '',
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            tool_calls: [toolCall('read_artifact', { id: stored.id, offset: 'not-a-number', limit: 'Infinity' })],
+          }
+        }
+        return { content: 'artifact reviewed', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Read the QA handoff.', user, { llm })
+    assert.equal(result.status, 'success')
+    const toolMessage = calls[1].messages.find((message: any) => message.role === 'tool')
+    assert.ok(toolMessage)
+    assert.equal(toolMessage.content, payload)
+    assert.doesNotMatch(toolMessage.content, /Unknown tool: read_artifact/)
+    const audit = await one(
+      `SELECT event_type, status FROM agent_audit_events WHERE run_id = $1 AND event_type = 'artifact.read' LIMIT 1`,
+      [result.runId]
+    )
+    assert.equal(audit?.status, 'succeeded')
+  })
+
+  it('does not expose another user artifact through read_artifact', async () => {
+    const privateText = 'another account private handoff'
+    const stored = await storeArtifact({
+      userId: user.id,
+      kind: 'note',
+      content: privateText,
+      correlationId: `runner-private-${randomUUID()}`,
+    })
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'DOCS','read handoffs','stub-model',false,'none',100000,3) RETURNING *`,
+      [`tdt_priv_${randomUUID().slice(0, 8)}`, other.id]
+    )) as AgentRow
+    const calls: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        calls.push(params)
+        if (calls.length === 1) {
+          return {
+            content: '',
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            tool_calls: [toolCall('read_artifact', { id: stored.id })],
+          }
+        }
+        return { content: 'missing as expected', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Attempt to read a foreign artifact.', other, { llm })
+    assert.equal(result.status, 'success')
+    const toolMessage = calls[1].messages.find((message: any) => message.role === 'tool')
+    assert.ok(toolMessage)
+    assert.match(toolMessage.content, /no artifact .* in this account/)
+    assert.doesNotMatch(toolMessage.content, new RegExp(privateText))
+  })
+
+  it('does not expose repo_write from a persisted agent-row write entitlement', async () => {
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'write',100000,2) RETURNING *`,
+      [`tdt_scope_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    let exposedTools: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        exposedTools = params.tools ?? []
+        return { content: 'no write grant', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Inspect available tools.', user, { llm })
+    assert.equal(result.status, 'success')
+    assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
+
+    exposedTools = []
+    const explicitButUnowned = await runAgent(agent, 'An explicit grant without a task must fail closed.', user, {
+      llm,
+      allowWrite: true,
+      taskId: 'tsk_missing_task_row',
+    })
+    assert.equal(explicitButUnowned.status, 'success')
+    assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
+  })
+
+  it('requires an explicitly granted run and an owned in-progress task before exposing repo_write', async () => {
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'read',100000,2) RETURNING *`,
+      [`tdt_owner_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const taskId = `tsk_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+    await query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, owner_agent_id, status)
+       VALUES ($1,$2,'bounded test task','verify task-scoped grant',$3,'in_progress')`,
+      [taskId, `corr_${randomUUID()}`, agent.id]
+    )
+    let exposedTools: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        exposedTools = params.tools ?? []
+        return { content: 'owned task grant inspected', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Inspect tools for the owned task.', user, {
+      llm,
+      allowWrite: true,
+      taskId,
+    })
+    assert.equal(result.status, 'success')
+    assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), true)
+  })
+
+  it('refuses an explicit write grant when the durable task belongs to another agent', async () => {
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'write',100000,2) RETURNING *`,
+      [`tdt_wrong_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const otherOwner = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'BACKEND','implement','stub-model',false,'read',100000,2) RETURNING *`,
+      [`tdt_other_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const taskId = `tsk_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+    await query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, owner_agent_id, status)
+       VALUES ($1,$2,'another owner task','must not grant HERMES',$3,'in_progress')`,
+      [taskId, `corr_${randomUUID()}`, otherOwner.id]
+    )
+    let exposedTools: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        exposedTools = params.tools ?? []
+        return { content: 'write not exposed', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Inspect tools for another owner task.', user, {
+      llm,
+      allowWrite: true,
+      taskId,
+    })
+    assert.equal(result.status, 'success')
+    assert.equal(exposedTools.some((tool) => tool.function?.name === 'repo_write'), false)
+  })
+
+  it('rechecks task ownership immediately before executing repo_write', async () => {
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'read',100000,3) RETURNING *`,
+      [`tdt_expire_${randomUUID().slice(0, 8)}`, user.id]
+    )) as AgentRow
+    const taskId = `tsk_${randomUUID().replace(/-/g, '').slice(0, 24)}`
+    await query(
+      `INSERT INTO agent_tasks (id, correlation_id, title, instruction, owner_agent_id, status)
+       VALUES ($1,$2,'expiring write task','recheck before write',$3,'in_progress')`,
+      [taskId, `corr_${randomUUID()}`, agent.id]
+    )
+    const calls: any[] = []
+    const llm = {
+      call: async (params: any) => {
+        calls.push(params)
+        if (calls.length === 1) {
+          assert.equal((params.tools ?? []).some((tool: any) => tool.function?.name === 'repo_write'), true)
+          await query(`UPDATE agent_tasks SET status = 'completed' WHERE id = $1`, [taskId])
+          return {
+            content: '',
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            tool_calls: [toolCall('repo_write', {
+              branch: 'should-not-write',
+              title: 'Must be refused',
+              body: 'The task completed before the tool call.',
+              files: [{ path: 'src/example.ts', content: 'export const example = true' }],
+            })],
+          }
+        }
+        return { content: 'write refused as expected', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+
+    const result = await runAgent(agent, 'Attempt a write after the task is completed.', user, {
+      llm,
+      allowWrite: true,
+      taskId,
+    })
+    assert.equal(result.status, 'success')
+    const toolMessage = calls[1].messages.find((message: any) => message.role === 'tool')
+    assert.ok(toolMessage)
+    assert.match(toolMessage.content, /repo_write refused: task is no longer owned and in progress/i)
+    assert.doesNotMatch(toolMessage.content, /Pull request opened/i)
+  })
+
 })
