@@ -328,12 +328,13 @@ describe('PH2-004 durable task spine', () => {
   it('refuses completion and failure from anyone other than the claimed owner', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
+    const ownerLease = await leaseFor(task.id)
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, undefined, await leaseFor(task.id)),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, undefined, ownerLease),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     await assert.rejects(
-      () => failTask(task.id, 'agent_backend', 'forged failure', await leaseFor(task.id)),
+      () => failTask(task.id, 'agent_backend', 'forged failure', ownerLease),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const unchanged = await one('SELECT status, owner_agent_id, result, error FROM agent_tasks WHERE id = $1', [task.id]) as any
