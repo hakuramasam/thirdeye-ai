@@ -196,7 +196,7 @@ export async function claimTask(id: string, ownerAgentId: string, leaseMs = DEFA
  * completed, or failed cannot be marked complete by a late caller. A refusal distinguishes a
  * missing row from a row in the wrong state, because those are different bugs.
  */
-export async function completeTask(id: string, ownerAgentId: string, result: unknown, artifacts?: unknown[], leaseToken?: string): Promise<AgentTaskRow> {
+export async function completeTask(id: string, ownerAgentId: string, result: unknown, leaseToken: string, artifacts?: unknown[]): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const token = required(leaseToken, 'the active lease token')
@@ -227,7 +227,7 @@ export async function completeTask(id: string, ownerAgentId: string, result: unk
  * move it back to 'blocked' or 'queued' explicitly, which keeps "who asked for the retry" in the
  * audit trail rather than hidden inside a retry loop.
  */
-export async function failTask(id: string, ownerAgentId: string, error: string, leaseToken?: string): Promise<AgentTaskRow> {
+export async function failTask(id: string, ownerAgentId: string, error: string, leaseToken: string): Promise<AgentTaskRow> {
   const taskId = required(id, 'an id')
   const owner = required(ownerAgentId, 'the claimed owner agent id')
   const reason = String(error ?? '').trim() || 'no reason recorded'
