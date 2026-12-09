@@ -151,7 +151,7 @@ export async function migrate(): Promise<void> {
   // Imported, not read from disk: a Worker has no filesystem, and readFileSync threw there while
   // the health endpoints still answered, so the app looked healthy and served 500s.
   const { SCHEMA_SQL: schema } = await import('./schemaText.js')
-  if (env.databaseUrl) {
+  if (hasPostgresDatabase()) {
     await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
   } else {
     const db = await getPglite()
