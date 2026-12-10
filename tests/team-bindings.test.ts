@@ -18,6 +18,7 @@ const {
   completeTeamTask,
   readTeamTaskArtifact,
   TeamBindingError,
+  revokeTeamAgentRoleBinding,
 } = await import('../src/agents/team-bindings.js')
 
 describe('canonical team-agent role bindings', () => {
@@ -125,4 +126,22 @@ describe('canonical team-agent role bindings', () => {
     assert.equal(done?.status, 'completed')
     assert.deepEqual(done?.result, { verdict: 'pass' })
   })
+  it('revokes a role fail-closed and permits only an explicit audited rebind', async () => {
+    assert.equal(await revokeTeamAgentRoleBinding('tdt_qa', ownerId), true)
+    assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
+    const replacementKeyId = `key_qa_rebound_${suffix}`
+    await query(
+      `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix, scope)
+       VALUES ($1,$2,'QA replacement key',$3,'sk-test-qa-rebind','api')`,
+      [replacementKeyId, ownerId, `hash_qa_rebound_${suffix}`]
+    )
+    const rebound = await bindTeamAgentRole({
+      teamAgentId: 'tdt_qa', ownerUserId: ownerId,
+      runtimeAgentId: principals.qa.agentId, apiKeyId: replacementKeyId,
+    })
+    assert.equal(rebound.api_key_id, replacementKeyId)
+    assert.equal(rebound.status, 'active')
+    assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
+  })
+
 })
