@@ -1,2 +1,9 @@
 extends:
   - spectral:oas
+
+rules:
+  operation-operationId: error
+  operation-tags: error
+  operation-summary: error
+  operation-success-response: error
+  info-contact: warn
