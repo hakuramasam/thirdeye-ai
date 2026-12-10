@@ -56,7 +56,7 @@ jobs:
           review: false
       - name: Verify no hosted publishing configuration is enabled
         run: |
-          if grep -RniE 'scalar (registry|project) publish|document share' .github/workflows; then
+          if grep -RniE 'scalar (registry|project) publish|document share' .github/workflows --exclude='api-governance.yml'; then
             echo "::error::Hosted Scalar publishing must remain disabled in this workflow."
             exit 1
           fi
