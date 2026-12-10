@@ -3,7 +3,7 @@
 **Status:** Authorization foundation implemented; live principal bindings not provisioned.
 **Source of role truth:** team/organization.json (12 canonical units).
 **Runtime implementation:** src/agents/team-bindings.ts.
-**Database migration:** initialized additively by migrate() after the base schema.
+**Database migration:** opt-in and staging-only; disabled unless THIRDEYE_TEAM_ROLE_BINDINGS_ENABLED=true and THIRDEYE_TEAM_ROLE_BINDINGS_ENV=staging are both set.
 
 ## What is authoritative
 
@@ -35,7 +35,7 @@ A binding joins exactly one canonical role to:
 
 The database enforces one role, runtime agent and API key per active binding. Replacing a binding requires explicit revocation followed by a separately audited rebind. A role with no active binding is unavailable; no fallback to name matching exists.
 
-The role registry is automatically populated from the charter. **No live role-to-runtime/key bindings are seeded**, because this code change has no verified mapping of the twelve runtime agent row IDs and dedicated API-key row IDs. Provision those mappings only after checking the exact existing records in the intended staging database. Do not copy production identifiers or credentials into source control.
+The role registry is populated from the charter only when the explicit staging feature flag is enabled. With the flag absent, the migration does not create or mutate any role-binding tables in production or other environments. **No live role-to-runtime/key bindings are seeded**, because this code change has no verified mapping of the twelve runtime agent row IDs and dedicated API-key row IDs. Provision those mappings only after checking the exact existing records in the intended staging database. Do not copy production identifiers or credentials into source control.
 
 ## Enforced operations in this foundation
 
