@@ -132,9 +132,14 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
-  // Canonical team-role registry and binding tables are additive and initialized only after
-  // the base users, agents, keys, tasks, artifacts and audit tables exist.
-  const { initializeTeamAgentBindings } = await import('../agents/team-bindings.js')
-  await initializeTeamAgentBindings()
+  // The role-binding schema is opt-in and staging-only. Never mutate a production database
+  // merely because the application starts or the general schema migrates.
+  if (process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENABLED === 'true') {
+    if (process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENV !== 'staging') {
+      throw new Error('Team-agent role bindings may only be initialized with THIRDEYE_TEAM_ROLE_BINDINGS_ENV=staging')
+    }
+    const { initializeTeamAgentBindings } = await import('../agents/team-bindings.js')
+    await initializeTeamAgentBindings()
+  }
   migrated = true
 }
