@@ -1,6 +1,6 @@
 # THIRDEYE-SCALAR-01 — Scalar integration plan
 
-**Status:** Preparation / design baseline  
+**Status:** Active implementation — Phase 0 inventory and Phase 1 contracts/CI started  
 **Target:** Staging first; hybrid Scalar deployment  
 **Repository:** `hakuramasam/thirdeye-ai`  
 **Base:** `main`  
@@ -153,6 +153,25 @@ Evaluate hosted Registry, Docs, and MCP only after the self-hosted/staging found
 - Routing normal inference traffic through Scalar.
 - Enabling production MCP, changing production secrets/configuration, purchasing Scalar Pro/Business/Enterprise, or deploying any component.
 
-## 9. Next implementation gate
+## 9. Implementation progress
 
-After this plan is reviewed, implementation should start with Phase 0 route inventory and Phase 1 contract/CI work on a dedicated feature branch. The staging MCP adapter must remain a separate gated workstream until its authorization model and negative tests are approved by QA and SENTINEL. Any docs publication, hosted Scalar account setup, paid feature, or deployment requires a separate explicit approval.
+### Implemented on `feat/thirdeye-scalar-01`
+- [x] Initial public OpenAPI 3.1 contract for the verified inference operations: `GET /api/v1/models` and `POST /api/v1/chat/completions`.
+- [x] Separate private agent-operations OpenAPI boundary. It intentionally contains no operations until runtime authorization is verified.
+- [x] Repository route-registration inventory with initial auth/sensitivity classification.
+- [x] Spectral ruleset and dedicated GitHub Actions workflow using Scalar CLI validation and linting.
+- [x] Local Scalar API Reference preview instructions. The CLI preview is local and does not publish or deploy.
+- [x] No Scalar platform key, paid feature, hosted publishing, application runtime dependency, production secret, database, or deployment used.
+
+### Not yet accepted / blocked on evidence
+- [ ] Full operation-by-operation inventory across all registered route modules and tests.
+- [ ] Runtime conformance tests for OpenAPI request/response schemas.
+- [ ] Breaking-change detection. The current workflow validates and lints; it does not yet claim to enforce semantic compatibility.
+- [ ] Bundled self-hosted API Reference assets and a staging-only serving route. The repository's current Worker/static-asset topology must be verified first; no production route will be added as a shortcut.
+- [ ] Inbound staging MCP server. The current code is an MCP client; safe inbound tools depend on a verified durable task/ownership/authority interface. Do not implement a parallel task authorization model or expose user-owned agent CRUD/run routes as a substitute.
+- [ ] Independent QA and SENTINEL review of the same exact implementation SHA.
+- [ ] Hosted Scalar Registry/Docs/MCP evaluation. This remains optional and requires separate approval; no paid plan or hosted publication.
+
+### Next implementation gate
+
+Continue by expanding the route inventory and adding contract conformance tests from actual handlers. In parallel, inspect durable task persistence, ownership predicates, artifact authorization, audit recording, and existing HERMES/QA/SENTINEL interfaces before writing the inbound MCP adapter. Keep all runtime MCP configuration absent/disabled until those controls are implemented and independently reviewed. Any docs publication, hosted Scalar account setup, paid feature, production secret, merge, or deployment requires separate approval.
