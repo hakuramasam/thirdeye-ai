@@ -1,6 +1,7 @@
 name: API governance
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'openapi/**'
       - '.spectral.yaml'
@@ -16,9 +17,11 @@ permissions:
 jobs:
   validate-openapi:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -30,6 +33,14 @@ jobs:
         run: npx --yes @scalar/cli document validate openapi/internal/openapi.yaml
       - name: Lint internal contract
         run: npx --yes @scalar/cli document lint openapi/internal/openapi.yaml --rule .spectral.yaml
+      - name: Detect public API breaking changes
+        if: github.event_name == 'pull_request'
+        uses: oasdiff/oasdiff-action/breaking@v0.0.47
+        with:
+          base: 'origin/${{ github.base_ref }}:openapi/public/openapi.yaml'
+          revision: 'HEAD:openapi/public/openapi.yaml'
+          fail-on: WARN
+          review: false
       - name: Verify no hosted publishing configuration is enabled
         run: |
           if grep -RniE 'scalar (registry|project) publish|document share' .github/workflows; then
