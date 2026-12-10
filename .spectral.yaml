@@ -6,3 +6,5 @@ rules:
   operation-tags: error
   operation-success-response: error
   info-contact: warn
+
+# Rule identifiers are validated by the Scalar CLI governance job.
