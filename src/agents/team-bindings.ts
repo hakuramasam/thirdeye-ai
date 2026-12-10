@@ -272,6 +272,28 @@ export async function assignTaskToTeamRole(
   })
 }
 
+/** Read a task only when the authenticated role is its canonical assignee. */
+export async function readTeamTask(apiKeyId: string, taskId: string): Promise<any | null> {
+  const binding = await resolveTeamAgentBinding(apiKeyId)
+  if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  const task = await one(
+    `SELECT t.* FROM agent_tasks t
+       JOIN team_agent_bindings b ON b.team_agent_id = t.owner_team_agent_id
+       JOIN api_keys k ON k.id = b.api_key_id
+       JOIN agents a ON a.id = b.runtime_agent_id
+      WHERE t.id = $1 AND t.user_id = $2 AND t.owner_team_agent_id = $3
+        AND b.owner_user_id = $2 AND b.api_key_id = $4 AND b.status = 'active'
+        AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
+        AND a.user_id = $2 AND a.status = 'active'`,
+    [taskId, binding.owner_user_id, binding.team_agent_id, apiKeyId]
+  )
+  await recordBindingEvent({
+    teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
+    apiKeyId, taskId, action: 'task.read', outcome: task ? 'allowed' : 'denied',
+  })
+  return task ?? null
+}
+
 /** A team credential can claim only tasks explicitly assigned to its canonical role. */
 export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<any | null> {
   const binding = await resolveTeamAgentBinding(apiKeyId)
