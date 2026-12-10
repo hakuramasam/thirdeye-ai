@@ -132,5 +132,9 @@ export async function migrate(): Promise<void> {
     const db = await getPglite()
     await db.exec(schema)
   }
+  // Canonical team-role registry and binding tables are additive and initialized only after
+  // the base users, agents, keys, tasks, artifacts and audit tables exist.
+  const { initializeTeamAgentBindings } = await import('../agents/team-bindings.js')
+  await initializeTeamAgentBindings()
   migrated = true
 }
