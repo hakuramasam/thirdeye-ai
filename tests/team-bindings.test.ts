@@ -1,0 +1,128 @@
+delete process.env.PREVIEW_DATABASE_URL
+delete process.env.DATABASE_URL
+delete process.env.DATABASE_URL_UNPOOLED
+process.env.PGLITE_DIR = 'memory://'
+
+import { describe, it, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+
+const { migrate, query } = await import('../src/db/index.js')
+const { createTask } = await import('../src/agents/tasks.js')
+const { storeArtifact } = await import('../src/agents/artifacts.js')
+const {
+  bindTeamAgentRole,
+  resolveTeamAgentBinding,
+  assignTaskToTeamRole,
+  claimTeamTask,
+  completeTeamTask,
+  readTeamTaskArtifact,
+  TeamBindingError,
+} = await import('../src/agents/team-bindings.js')
+
+describe('canonical team-agent role bindings', () => {
+  const ownerId = randomUUID()
+  const suffix = randomUUID().replace(/-/g, '').slice(0, 10)
+  const principals: Record<string, { agentId: string; keyId: string }> = {}
+
+  before(async () => {
+    await migrate()
+    await query('INSERT INTO users (id, wallet, role) VALUES ($1,$2,$3)', [
+      ownerId, `0x${'a'.repeat(39)}${suffix.slice(0, 1)}`, 'user',
+    ])
+    for (const role of ['hermes', 'qa', 'sentinel']) {
+      const agentId = `runtime_${role}_${suffix}`
+      const keyId = `key_${role}_${suffix}`
+      principals[role] = { agentId, keyId }
+      await query(
+        `INSERT INTO agents (id, user_id, name, system_prompt, model, status)
+         VALUES ($1,$2,$3,$4,'thirdeye-mock','active')`,
+        [agentId, ownerId, role.toUpperCase(), 'test runtime principal']
+      )
+      await query(
+        `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix, scope)
+         VALUES ($1,$2,$3,$4,$5,'api')`,
+        [keyId, ownerId, `${role} test key`, `hash_${role}_${suffix}`, `sk-test-${role}`]
+      )
+    }
+    await bindTeamAgentRole({
+      teamAgentId: 'tdt_hermes', ownerUserId: ownerId,
+      runtimeAgentId: principals.hermes.agentId, apiKeyId: principals.hermes.keyId,
+    })
+    await bindTeamAgentRole({
+      teamAgentId: 'tdt_qa', ownerUserId: ownerId,
+      runtimeAgentId: principals.qa.agentId, apiKeyId: principals.qa.keyId,
+    })
+    await bindTeamAgentRole({
+      teamAgentId: 'tdt_sentinel', ownerUserId: ownerId,
+      runtimeAgentId: principals.sentinel.agentId, apiKeyId: principals.sentinel.keyId,
+    })
+  })
+
+  it('loads the canonical twelve role definitions from the team charter', async () => {
+    const rows = await (await query('SELECT id FROM team_agent_roles ORDER BY id')).rows
+    assert.equal(rows.length, 12)
+    assert.ok(rows.some((r: any) => r.id === 'tdt_agent-engineer'))
+    assert.ok(rows.some((r: any) => r.id === 'tdt_blockchain'))
+  })
+
+  it('binds a role to one owner-matched runtime agent and dedicated API key', async () => {
+    const binding = await resolveTeamAgentBinding(principals.qa.keyId)
+    assert.equal(binding?.team_agent_id, 'tdt_qa')
+    assert.equal(binding?.runtime_agent_id, principals.qa.agentId)
+    assert.equal(binding?.owner_user_id, ownerId)
+    assert.equal(binding?.independent_verification, true)
+    assert.equal(await resolveTeamAgentBinding('unknown-key'), null)
+  })
+
+  it('does not allow one API key or runtime agent to be rebound to another role', async () => {
+    await assert.rejects(
+      () => bindTeamAgentRole({
+        teamAgentId: 'tdt_backend', ownerUserId: ownerId,
+        runtimeAgentId: principals.qa.agentId, apiKeyId: `unbound_${suffix}`,
+      }),
+      (error: any) => error instanceof TeamBindingError && error.code === 'principal_owner_mismatch'
+    )
+  })
+
+  it('allows HERMES to assign a task only to a bound team role and that role alone to claim it', async () => {
+    const task = await createTask({
+      correlationId: `corr_${suffix}`, title: 'verify a role-scoped task',
+      instruction: 'run the test and return evidence',
+    })
+    assert.equal(await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa'), true)
+    assert.equal(await claimTeamTask(principals.sentinel.keyId, task.id), null)
+    const claimed = await claimTeamTask(principals.qa.keyId, task.id)
+    assert.equal(claimed?.owner_agent_id, principals.qa.agentId)
+    assert.equal(claimed?.owner_team_agent_id, 'tdt_qa')
+    assert.equal(claimed?.user_id, ownerId)
+  })
+
+  it('scopes artifact reads to the exact task and assigned role', async () => {
+    const task = await createTask({
+      correlationId: `corr_art_${suffix}`, title: 'artifact authorization',
+      instruction: 'verify task-scoped artifact access',
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa')
+    await claimTeamTask(principals.qa.keyId, task.id)
+    const artifact = await storeArtifact({
+      userId: ownerId, taskId: task.id, correlationId: task.correlation_id,
+      kind: 'test_report', content: 'QA evidence',
+    })
+    assert.equal((await readTeamTaskArtifact(principals.qa.keyId, artifact.id))?.id, artifact.id)
+    assert.equal(await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id), null)
+  })
+
+  it('requires the bound owner role to complete its claimed task', async () => {
+    const task = await createTask({
+      correlationId: `corr_done_${suffix}`, title: 'complete role task',
+      instruction: 'submit result',
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa')
+    await claimTeamTask(principals.qa.keyId, task.id)
+    assert.equal(await completeTeamTask(principals.sentinel.keyId, task.id, { verdict: 'pass' }), null)
+    const done = await completeTeamTask(principals.qa.keyId, task.id, { verdict: 'pass' })
+    assert.equal(done?.status, 'completed')
+    assert.deepEqual(done?.result, { verdict: 'pass' })
+  })
+})
