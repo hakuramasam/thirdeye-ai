@@ -138,6 +138,12 @@ export async function migrate(): Promise<void> {
     if (process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENV !== 'staging') {
       throw new Error('Team-agent role bindings may only be initialized with THIRDEYE_TEAM_ROLE_BINDINGS_ENV=staging')
     }
+    // A staging label alone is not sufficient: a misconfigured production DATABASE_URL must
+    // never receive the opt-in schema. Hosted databases must be supplied through the explicitly
+    // isolated PREVIEW_DATABASE_URL; local PGlite remains available for isolated tests.
+    if (env.nodeEnv === 'production' || (env.databaseUrl && env.databaseUrlVar !== 'PREVIEW_DATABASE_URL')) {
+      throw new Error('Team-agent role bindings require a non-production runtime and PREVIEW_DATABASE_URL for hosted databases')
+    }
     const { initializeTeamAgentBindings } = await import('../agents/team-bindings.js')
     await initializeTeamAgentBindings()
   }
