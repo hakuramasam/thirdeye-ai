@@ -209,9 +209,10 @@ This section supersedes earlier progress notes where they conflict.
 ### Gate 4 — SDK generation evaluation
 
 - [x] Created the TypeScript SDK target for contract version `1.0.0`; Scalar reports it as the current target.
-- [ ] A completed SDK build artifact and consumer-install test must still be recorded before calling TypeScript SDK generation accepted.
-- [ ] Python SDK remains unevaluated in Scalar because the current free-tier allowance accepted only the first language target. No upgrade or paid build was attempted.
-- The contract is portable OpenAPI 3.1. A later no-cost local generation evaluation may use a pinned open-source generator, but generated packages must not be published until their output, auth handling, streaming behavior, and package metadata are reviewed.
+- [ ] A completed Scalar SDK build artifact and consumer-install test must still be recorded before calling the hosted TypeScript SDK accepted.
+- [x] Added no-cost CI smoke generation for TypeScript (`typescript-fetch`) and Python using pinned OpenAPI Generator CLI v7.28.0; generated files stay in the runner temp directory and are not published.
+- [ ] Inspect generated auth, streaming/SSE handling, model types, and package metadata; smoke generation alone is not a release-quality SDK acceptance test.
+- Scalar's free-tier limit still prevents adding Python as a second hosted Scalar target. No upgrade or paid build was attempted.
 
 ### Gate 5 — staging MCP and independent authority boundary
 
