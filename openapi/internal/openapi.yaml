@@ -1,0 +1,13 @@
+openapi: 3.1.0
+info:
+  title: ThirdeyeAI Internal Agent Operations API
+  version: 0.1.0
+  description: |
+    Private contract boundary for future staging-only agent operations and inbound MCP.
+    No operations are published yet: routes must not be added until task ownership,
+    caller identity, task-scoped authorization, audit behavior, and response schemas
+    have been verified against the runtime implementation and tests.
+servers:
+  - url: https://staging.invalid
+    description: Placeholder only; replace with the controlled staging origin after approval.
+paths: {}
