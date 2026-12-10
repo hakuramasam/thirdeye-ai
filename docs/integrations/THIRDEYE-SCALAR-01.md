@@ -188,7 +188,7 @@ This section supersedes earlier progress notes where they conflict.
 - [x] Disabled remote review upload (`review: false`); comparisons remain in CI.
 - [x] Pinned the action to the exact source revision verified in the initial workflow run.
 - [x] Fetches the PR base branch before the comparison.
-- [ ] Final CI pass still required. Initial runs exposed and fixed three workflow issues in sequence: an unsupported Spectral rule identifier, the missing-base case for a first-ever public contract, and a safety grep that matched its own workflow source. The latest change excludes the current workflow from that scan. Do not treat the gate as green until the latest run completes.
+- [x] API governance CI passed on run 48596233645: public/internal OpenAPI validation and lint succeeded; the first-contract baseline was correctly detected; the no-hosted-publishing check passed. Semantic diff was correctly skipped because main has no previous public contract. Future API changes will be compared against the merged baseline. Earlier failures exposed and fixed an unsupported Spectral rule identifier, the initial-baseline case, and a safety grep self-match.
 - Breaking changes are blocked rather than silently waived. Any intentional breaking change must be reviewed explicitly and accompanied by the appropriate API version decision.
 
 ### Gate 2 — reusable contract schemas and governance
@@ -210,7 +210,7 @@ This section supersedes earlier progress notes where they conflict.
 
 - [x] Created the TypeScript SDK target for contract version `1.0.0`; Scalar reports it as the current target.
 - [ ] A completed Scalar SDK build artifact and consumer-install test must still be recorded before calling the hosted TypeScript SDK accepted.
-- [x] Added no-cost CI smoke generation for TypeScript (`typescript-fetch`) and Python using pinned OpenAPI Generator CLI v7.28.0; generated files stay in the runner temp directory and are not published.
+- [x] No-cost CI smoke generation passed for TypeScript (`typescript-fetch`) and Python using pinned OpenAPI Generator CLI v7.28.0; generated files stayed in the runner temp directory and were not published.
 - [ ] Inspect generated auth, streaming/SSE handling, model types, and package metadata; smoke generation alone is not a release-quality SDK acceptance test.
 - Scalar's free-tier limit still prevents adding Python as a second hosted Scalar target. No upgrade or paid build was attempted.
 
