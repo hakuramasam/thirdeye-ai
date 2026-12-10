@@ -175,3 +175,53 @@ Evaluate hosted Registry, Docs, and MCP only after the self-hosted/staging found
 ### Next implementation gate
 
 Continue by expanding the route inventory and adding contract conformance tests from actual handlers. In parallel, inspect durable task persistence, ownership predicates, artifact authorization, audit recording, and existing HERMES/QA/SENTINEL interfaces before writing the inbound MCP adapter. Keep all runtime MCP configuration absent/disabled until those controls are implemented and independently reviewed. Any docs publication, hosted Scalar account setup, paid feature, production secret, merge, or deployment requires separate approval.
+
+
+## 10. Five-gate remediation status (2026-12-10)
+
+This section supersedes earlier progress notes where they conflict.
+
+### Gate 1 — semantic compatibility enforcement
+
+- [x] Added the oasdiff breaking-change action to pull-request API governance.
+- [x] The action compares the PR public contract with the base-branch contract and fails on WARN-or-higher changes.
+- [x] Disabled remote review upload (`review: false`); comparisons remain in CI.
+- [x] Pinned the action to the exact source revision verified in the initial workflow run.
+- [x] Fetches the PR base branch before the comparison.
+- [ ] Final CI pass still required. The first run exposed an invalid Spectral rule name (`operation-summary`); it was removed in the follow-up commit. Do not treat the gate as green until the corrected run completes.
+- Breaking changes are blocked rather than silently waived. Any intentional breaking change must be reviewed explicitly and accompanied by the appropriate API version decision.
+
+### Gate 2 — reusable contract schemas and governance
+
+- [x] Public contract remains the source of truth and contains reusable `components/schemas` and `components/responses`.
+- [x] Public and internal contracts remain physically separate; the internal contract is deliberately empty.
+- [x] Repository Spectral rules enforce operation IDs, tags, success responses, and warn on missing contact metadata.
+- [ ] The Scalar-hosted custom ruleset could not be created through the current API; repository CI is the enforceable governance surface for now.
+- [ ] Runtime conformance tests against actual Hono handlers remain a separate required follow-up; schema validity is not proof of handler conformance.
+
+### Gate 3 — existing Scalar documentation project
+
+- [x] Reused the existing `thirdeyeai` docs project.
+- [x] Added the public API reference to `scalar.config.json` navigation, pointing at `openapi/public/openapi.yaml`.
+- [x] The existing project reports `lastPublished: null`; no hosted docs publication was initiated.
+- [x] No new project or paid plan was created.
+
+### Gate 4 — SDK generation evaluation
+
+- [x] Created the TypeScript SDK target for contract version `1.0.0`; Scalar reports it as the current target.
+- [ ] A completed SDK build artifact and consumer-install test must still be recorded before calling TypeScript SDK generation accepted.
+- [ ] Python SDK remains unevaluated in Scalar because the current free-tier allowance accepted only the first language target. No upgrade or paid build was attempted.
+- The contract is portable OpenAPI 3.1. A later no-cost local generation evaluation may use a pinned open-source generator, but generated packages must not be published until their output, auth handling, streaming behavior, and package metadata are reviewed.
+
+### Gate 5 — staging MCP and independent authority boundary
+
+- [x] Verified that the repository has durable task persistence (`src/agents/tasks.ts`), ordered job execution (`src/agents/job-resolution.ts`), and an artifact registry with account-scoped reads (`src/agents/artifacts.ts`).
+- [x] The job dispatcher passes task, pipeline, stage, and correlation context into `runAgent`; repository writes are withheld and the dispatcher stops before the release stage.
+- [ ] Inbound MCP is not implemented. The existing `src/agents/mcp.ts` is an outbound client; the verified job dispatcher is a module, not an authenticated inbound MCP/API surface.
+- [ ] Before exposing MCP tools, implement and test a staging-only caller identity binding, task-owner authorization, exact-task artifact reads, auditable result submission, and review-request operations. Do not expose unrestricted agent CRUD/run routes.
+- [ ] No Scalar MCP server has been created; the Scalar account currently reports an empty MCP-server list.
+- [ ] QA and SENTINEL must independently review the same final implementation SHA. HERMES may accept only after both reviews are recorded; no authority graduation is implied by this documentation/contract work.
+
+### Execution boundary
+
+No production deployment, merge, hosted docs publication, hosted MCP server, paid Scalar upgrade, production secret, or production database mutation was performed by this remediation. PR #152 remains a draft pending its checks and independent reviews.
