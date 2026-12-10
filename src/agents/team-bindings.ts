@@ -218,7 +218,7 @@ export async function assignTaskToTeamRole(
     throw new TeamBindingError('dispatch_forbidden', 'Only the active HERMES binding may assign team tasks.')
   }
   const target = await one(
-    `SELECT b.team_agent_id, b.owner_user_id, b.runtime_agent_id
+    `SELECT b.team_agent_id, b.owner_user_id, b.runtime_agent_id, b.api_key_id
        FROM team_agent_bindings b
        JOIN api_keys k ON k.id = b.api_key_id
        JOIN agents a ON a.id = b.runtime_agent_id
@@ -234,8 +234,26 @@ export async function assignTaskToTeamRole(
         WHERE id = $1 AND status IN ('queued','blocked')
           AND owner_agent_id IS NULL AND (user_id IS NULL OR user_id = $3)
           AND (owner_team_agent_id IS NULL OR owner_team_agent_id = $2)
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = $2 AND b.owner_user_id = $3
+              AND b.api_key_id = $4 AND b.status = 'active'
+              AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $3
+              AND a.user_id = $3 AND a.status = 'active'
+          )
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = 'tdt_hermes' AND b.owner_user_id = $3
+              AND b.api_key_id = $5 AND b.status = 'active'
+              AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $3
+              AND a.user_id = $3 AND a.status = 'active'
+          )
         RETURNING id`,
-      [taskId, targetTeamAgentId, actor.owner_user_id]
+      [taskId, targetTeamAgentId, actor.owner_user_id, target.api_key_id, actorApiKeyId]
     )
     if (!updated.rows[0]) {
       await recordBindingEvent({
@@ -304,7 +322,7 @@ export async function completeTeamTask(
             JOIN agents a ON a.id = b.runtime_agent_id
             WHERE b.team_agent_id = $3 AND b.api_key_id = $7 AND b.status = 'active'
               AND b.owner_user_id = $2 AND k.revoked_at IS NULL
-              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+              AND k.user_id = $2 AND k.scope = 'api' AND a.user_id = $2 AND a.status = 'active'
           )
         RETURNING *`,
       [taskId, binding.owner_user_id, binding.team_agent_id, JSON.stringify(resultValue ?? null),
@@ -325,9 +343,15 @@ export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string)
   const artifact = await one(
     `SELECT ar.* FROM agent_artifacts ar
        JOIN agent_tasks t ON t.id = ar.task_id
+       JOIN team_agent_bindings b ON b.team_agent_id = t.owner_team_agent_id
+       JOIN api_keys k ON k.id = b.api_key_id
+       JOIN agents a ON a.id = b.runtime_agent_id
       WHERE ar.id = $1 AND ar.user_id = $2 AND t.user_id = $2
-        AND t.owner_team_agent_id = $3 AND t.owner_agent_id = $4`,
-    [artifactId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id]
+        AND t.owner_team_agent_id = $3 AND t.owner_agent_id = $4
+        AND b.owner_user_id = $2 AND b.api_key_id = $5 AND b.status = 'active'
+        AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
+        AND a.user_id = $2 AND a.status = 'active'`,
+    [artifactId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id, apiKeyId]
   )
   await recordBindingEvent({
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
