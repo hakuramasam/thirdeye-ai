@@ -1,4 +1,5 @@
 name: API governance
+# Public contract validation, no-publish policy, compatibility and SDK smoke checks.
 on:
   pull_request:
     branches: [main]
