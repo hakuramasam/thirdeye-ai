@@ -188,7 +188,7 @@ This section supersedes earlier progress notes where they conflict.
 - [x] Disabled remote review upload (`review: false`); comparisons remain in CI.
 - [x] Pinned the action to the exact source revision verified in the initial workflow run.
 - [x] Fetches the PR base branch before the comparison.
-- [ ] Final CI pass still required. The first run exposed an invalid Spectral rule name (`operation-summary`); it was removed in the follow-up commit. Do not treat the gate as green until the corrected run completes.
+- [ ] Final CI pass still required. Initial runs exposed and fixed three workflow issues in sequence: an unsupported Spectral rule identifier, the missing-base case for a first-ever public contract, and a safety grep that matched its own workflow source. The latest change excludes the current workflow from that scan. Do not treat the gate as green until the latest run completes.
 - Breaking changes are blocked rather than silently waived. Any intentional breaking change must be reviewed explicitly and accompanied by the appropriate API version decision.
 
 ### Gate 2 — reusable contract schemas and governance
