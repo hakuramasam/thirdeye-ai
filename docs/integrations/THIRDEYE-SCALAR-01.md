@@ -184,7 +184,7 @@ This section supersedes earlier progress notes where they conflict.
 ### Gate 1 — semantic compatibility enforcement
 
 - [x] Added the oasdiff breaking-change action to pull-request API governance.
-- [x] The action compares the PR public contract with the base-branch contract and fails on WARN-or-higher changes.
+- [x] The action compares against the base-branch public contract and fails on WARN-or-higher changes when a baseline exists. The first-contract PR detects the absent baseline and records a notice instead of producing a false failure; subsequent PRs compare against the merged contract.
 - [x] Disabled remote review upload (`review: false`); comparisons remain in CI.
 - [x] Pinned the action to the exact source revision verified in the initial workflow run.
 - [x] Fetches the PR base branch before the comparison.
