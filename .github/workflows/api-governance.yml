@@ -36,8 +36,18 @@ jobs:
       - name: Fetch base branch for compatibility comparison
         if: github.event_name == 'pull_request'
         run: git fetch --depth=1 origin "${{ github.base_ref }}"
-      - name: Detect public API breaking changes
+      - name: Detect existing public API baseline
+        id: public-api-baseline
         if: github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e "origin/${{ github.base_ref }}:openapi/public/openapi.yaml" 2>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::This PR introduces the first public API contract; semantic comparison starts after the baseline is merged."
+          fi
+      - name: Detect public API breaking changes
+        if: github.event_name == 'pull_request' && steps.public-api-baseline.outputs.exists == 'true'
         uses: oasdiff/oasdiff-action/breaking@6147a58e5d1249a12f42fc864ab791d571a30015
         with:
           base: 'origin/${{ github.base_ref }}:openapi/public/openapi.yaml'
