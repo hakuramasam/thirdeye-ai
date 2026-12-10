@@ -50,3 +50,26 @@ jobs:
             echo "::error::Hosted Scalar publishing must remain disabled in this workflow."
             exit 1
           fi
+
+  sdk-generation-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate generator support
+        run: |
+          docker run --rm -v "$PWD:/local:ro" openapitools/openapi-generator-cli:v7.28.0 validate -i /local/openapi/public/openapi.yaml
+      - name: Generate TypeScript client without publishing
+        run: |
+          docker run --rm -v "$PWD:/local:ro" -v "$RUNNER_TEMP:/out" openapitools/openapi-generator-cli:v7.28.0 generate \
+            -i /local/openapi/public/openapi.yaml -g typescript-fetch \
+            -o /out/thirdeyeai-typescript-sdk \
+            --additional-properties=npmName=@thirdeyeai/sdk,supportsES6=true
+          test -f "$RUNNER_TEMP/thirdeyeai-typescript-sdk/package.json"
+      - name: Generate Python client without publishing
+        run: |
+          docker run --rm -v "$PWD:/local:ro" -v "$RUNNER_TEMP:/out" openapitools/openapi-generator-cli:v7.28.0 generate \
+            -i /local/openapi/public/openapi.yaml -g python \
+            -o /out/thirdeyeai-python-sdk \
+            --additional-properties=packageName=thirdeyeai_client
+          test -d "$RUNNER_TEMP/thirdeyeai-python-sdk"
