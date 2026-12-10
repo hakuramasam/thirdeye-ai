@@ -158,7 +158,22 @@ export async function bindTeamAgentRole(input: {
         existing.api_key_id === input.apiKeyId &&
         existing.owner_user_id === input.ownerUserId &&
         existing.status === 'active') return existing as TeamAgentBinding
-    throw new TeamBindingError('binding_conflict', 'A role, runtime agent, or API key is already bound. Revoke the existing binding explicitly before replacing it.')
+    if (existing.team_agent_id !== input.teamAgentId || existing.owner_user_id !== input.ownerUserId || existing.status !== 'revoked') {
+      throw new TeamBindingError('binding_conflict', 'A role, runtime agent, or API key is already bound. Revoke the existing role binding explicitly before replacing it.')
+    }
+    await tx(async (q) => {
+      await q(
+        `UPDATE team_agent_bindings SET runtime_agent_id = $2, api_key_id = $3,
+                status = 'active', updated_at = now()
+          WHERE team_agent_id = $1 AND owner_user_id = $4 AND status = 'revoked'`,
+        [input.teamAgentId, input.runtimeAgentId, input.apiKeyId, input.ownerUserId]
+      )
+      await recordBindingEvent({
+        teamAgentId: input.teamAgentId, ownerUserId: input.ownerUserId, apiKeyId: input.apiKeyId,
+        action: 'role.rebind', outcome: 'allowed',
+      }, q)
+    })
+    return (await resolveTeamAgentBinding(input.apiKeyId))!
   }
   await tx(async (q) => {
     await q(
@@ -208,7 +223,8 @@ export async function assignTaskToTeamRole(
        JOIN api_keys k ON k.id = b.api_key_id
        JOIN agents a ON a.id = b.runtime_agent_id
       WHERE b.team_agent_id = $1 AND b.owner_user_id = $2 AND b.status = 'active'
-        AND k.revoked_at IS NULL AND a.status = 'active'`,
+        AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
+        AND a.user_id = $2 AND a.status = 'active'`,
     [targetTeamAgentId, actor.owner_user_id]
   )
   if (!target) throw new TeamBindingError('target_unbound', 'The target role has no active binding in the HERMES owner account.')
@@ -254,7 +270,7 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
             JOIN agents a ON a.id = b.runtime_agent_id
             WHERE b.team_agent_id = $4 AND b.api_key_id = $5 AND b.status = 'active'
               AND b.owner_user_id = $2 AND k.revoked_at IS NULL
-              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+              AND k.user_id = $2 AND k.scope = 'api' AND a.user_id = $2 AND a.status = 'active'
           )
         RETURNING *`,
       [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId]
