@@ -160,14 +160,16 @@ export async function bindTeamAgentRole(input: {
         existing.status === 'active') return existing as TeamAgentBinding
     throw new TeamBindingError('binding_conflict', 'A role, runtime agent, or API key is already bound. Revoke the existing binding explicitly before replacing it.')
   }
-  await query(
-    `INSERT INTO team_agent_bindings (team_agent_id, owner_user_id, runtime_agent_id, api_key_id)
-     VALUES ($1,$2,$3,$4)`,
-    [input.teamAgentId, input.ownerUserId, input.runtimeAgentId, input.apiKeyId]
-  )
-  await recordBindingEvent({
-    teamAgentId: input.teamAgentId, ownerUserId: input.ownerUserId, apiKeyId: input.apiKeyId,
-    action: 'role.bind', outcome: 'allowed',
+  await tx(async (q) => {
+    await q(
+      `INSERT INTO team_agent_bindings (team_agent_id, owner_user_id, runtime_agent_id, api_key_id)
+       VALUES ($1,$2,$3,$4)`,
+      [input.teamAgentId, input.ownerUserId, input.runtimeAgentId, input.apiKeyId]
+    )
+    await recordBindingEvent({
+      teamAgentId: input.teamAgentId, ownerUserId: input.ownerUserId, apiKeyId: input.apiKeyId,
+      action: 'role.bind', outcome: 'allowed',
+    }, q)
   })
   return (await resolveTeamAgentBinding(input.apiKeyId))!
 }
@@ -245,7 +247,7 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
       `UPDATE agent_tasks SET status = 'in_progress', owner_agent_id = $3,
               started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $4
-          AND owner_agent_id IS NULL AND status IN ('queued','blocked')
+          AND (owner_agent_id IS NULL OR owner_agent_id = $3) AND status IN ('queued','blocked')
           AND EXISTS (
             SELECT 1 FROM team_agent_bindings b
             JOIN api_keys k ON k.id = b.api_key_id
