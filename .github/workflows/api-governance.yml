@@ -33,6 +33,9 @@ jobs:
         run: npx --yes @scalar/cli document validate openapi/internal/openapi.yaml
       - name: Lint internal contract
         run: npx --yes @scalar/cli document lint openapi/internal/openapi.yaml --rule .spectral.yaml
+      - name: Fetch base branch for compatibility comparison
+        if: github.event_name == 'pull_request'
+        run: git fetch --depth=1 origin "${{ github.base_ref }}"
       - name: Detect public API breaking changes
         if: github.event_name == 'pull_request'
         uses: oasdiff/oasdiff-action/breaking@v0.0.47
