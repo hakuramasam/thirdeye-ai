@@ -15,6 +15,11 @@
             "type": "page",
             "title": "Get started",
             "filepath": "docs/get-started.md"
+          },
+          "/api": {
+            "type": "openapi",
+            "title": "Public Inference API",
+            "url": "./openapi/public/openapi.yaml"
           }
         }
       }
