@@ -8,9 +8,6 @@ info:
     This contract intentionally excludes agent administration, billing mutations,
     administrative routes, and internal runtime operations until their route-level
     authorization and response behavior have been audited.
-servers:
-  - url: https://thirdeyeai.fs.kg
-    description: Canonical API origin. Use the separately configured staging origin for staging tests.
 tags:
   - name: Models
     description: Discover enabled inference models.
