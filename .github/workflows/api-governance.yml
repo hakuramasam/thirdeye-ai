@@ -25,7 +25,7 @@ jobs:
       - name: Validate public contract
         run: npx --yes @scalar/cli document validate openapi/public/openapi.yaml
       - name: Lint public contract
-        run: npx --yes @scalar/cli document lint openapi/public/openapi.yaml --rule .spectral.yaml --format github-actions
+        run: npx --yes @scalar/cli document lint openapi/public/openapi.yaml --rule .spectral.yaml
       - name: Validate internal contract boundary
         run: npx --yes @scalar/cli document validate openapi/internal/openapi.yaml
       - name: Lint internal contract
