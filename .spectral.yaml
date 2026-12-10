@@ -1,13 +1,2 @@
 extends:
   - spectral:oas
-rules:
-  operation-operationId:
-    severity: error
-  operation-description:
-    severity: warn
-  operation-summary:
-    severity: warn
-  info-contact:
-    severity: off
-  info-license:
-    severity: off
