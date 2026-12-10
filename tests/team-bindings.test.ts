@@ -15,6 +15,7 @@ const {
   resolveTeamAgentBinding,
   assignTaskToTeamRole,
   claimTeamTask,
+  readTeamTask,
   completeTeamTask,
   readTeamTaskArtifact,
   TeamBindingError,
@@ -93,7 +94,9 @@ describe('canonical team-agent role bindings', () => {
     })
     assert.equal(await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa'), true)
     assert.equal(await claimTeamTask(principals.sentinel.keyId, task.id), null)
+    assert.equal(await readTeamTask(principals.sentinel.keyId, task.id), null)
     const claimed = await claimTeamTask(principals.qa.keyId, task.id)
+    assert.equal((await readTeamTask(principals.qa.keyId, task.id))?.id, task.id)
     assert.equal(claimed?.owner_agent_id, principals.qa.agentId)
     assert.equal(claimed?.owner_team_agent_id, 'tdt_qa')
     assert.equal(claimed?.user_id, ownerId)
