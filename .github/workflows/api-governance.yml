@@ -29,7 +29,7 @@ jobs:
       - name: Validate internal contract boundary
         run: npx --yes @scalar/cli document validate openapi/internal/openapi.yaml
       - name: Lint internal contract
-        run: npx --yes @scalar/cli document lint openapi/internal/openapi.yaml --rule .spectral.yaml --format github-actions
+        run: npx --yes @scalar/cli document lint openapi/internal/openapi.yaml --rule .spectral.yaml
       - name: Verify no hosted publishing configuration is enabled
         run: |
           if grep -RniE 'scalar (registry|project) publish|document share' .github/workflows; then
