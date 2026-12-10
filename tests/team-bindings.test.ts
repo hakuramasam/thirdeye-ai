@@ -2,6 +2,8 @@ delete process.env.PREVIEW_DATABASE_URL
 delete process.env.DATABASE_URL
 delete process.env.DATABASE_URL_UNPOOLED
 process.env.PGLITE_DIR = 'memory://'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENABLED = 'true'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENV = 'staging'
 
 import { describe, it, before } from 'node:test'
 import assert from 'node:assert/strict'
