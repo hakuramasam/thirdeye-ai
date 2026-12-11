@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,15 +50,19 @@ describe('dispatcher process restart and lease recovery', () => {
         if (opened.task.pipeline_id !== JOB_RESOLUTION_PIPELINE_ID) throw new Error('unexpected pipeline')
         const claimed = await claimTask(opened.task.id, jobStages()[0].owner)
         if (!claimed?.lease_token) throw new Error('initial process failed to claim the frontier')
-        await query('UPDATE agent_tasks SET lease_expires_at = NULL WHERE id = $1', [claimed.id])
+        await query("UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [claimed.id])
         await closeDatabase()
-        process.stdout.write(JSON.stringify({
+        // Flush before exiting: a piped stdout write is asynchronous, and process.exit() can
+        // truncate it. Exit explicitly so the parent's execFileSync never waits on a lingering
+        // handle that PGlite or the driver may still hold.
+        await new Promise((resolve) => process.stdout.write(JSON.stringify({
           correlationId,
           taskId: claimed.id,
           ownerId: jobStages()[0].owner,
           leaseToken: claimed.lease_token,
           userId,
-        }))
+        }), resolve))
+        process.exit(0)
       `)
       const persisted = JSON.parse(first)
 
@@ -91,12 +96,13 @@ describe('dispatcher process restart and lease recovery', () => {
         }
         if (rows.length !== jobStageIds().length - 1) throw new Error('unexpected persisted stage count')
         await closeDatabase()
-        process.stdout.write(JSON.stringify({
+        await new Promise((resolve) => process.stdout.write(JSON.stringify({
           staleRejected,
           rows: rows.length,
           firstGeneration: rows[0].claim_generation,
           releaseStatus: rows[7].status,
-        }))
+        }), resolve))
+        process.exit(0)
       `)
       assert.deepEqual(JSON.parse(second), {
         staleRejected: true,
@@ -107,5 +113,40 @@ describe('dispatcher process restart and lease recovery', () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('legacy in-progress rows without a lease are recovered at bootstrap', () => {
+  it('requeues a claimed row whose lease_expires_at is NULL during migrate()', async () => {
+    // On disk, not memory://: this fixture must survive closeDatabase() so the second
+    // migrate() re-runs bootstrap recovery against the same database.
+    const dataDir = mkdtempSync(join(tmpdir(), 'thirdeye-legacy-lease-'))
+    process.env.DATABASE_URL = ''
+    process.env.DATABASE_URL_UNPOOLED = ''
+    process.env.PGLITE_DIR = dataDir
+    const { migrate, query, one, closeDatabase } = await import('../src/db/index.js')
+    const { createTask, claimTask } = await import('../src/agents/tasks.js')
+    await migrate()
+    const created = await createTask({
+      pipelineId: 'pipe_legacy_lease',
+      stageId: 'intake',
+      title: 'legacy row without a lease',
+      instruction: 'execute the assigned stage',
+      correlationId: 'corr-legacy-' + randomUUID(),
+    })
+    const claimed = await claimTask(created.id, 'agent_qa')
+    if (!claimed) throw new Error('claim failed')
+    // Simulate a row written before task leases existed: in progress, no expiry, no token.
+    await query('UPDATE agent_tasks SET lease_token = NULL, lease_expires_at = NULL WHERE id = $1', [created.id])
+    // closeDatabase() resets the migrated flag, so migrate() re-runs its legacy-lease recovery.
+    await closeDatabase()
+    await migrate()
+    const recovered = await one('SELECT status, attempt, error, owner_agent_id FROM agent_tasks WHERE id = $1', [created.id])
+    assert.equal(recovered?.status, 'queued', 'legacy in-progress row was not recovered at bootstrap')
+    assert.equal(recovered?.attempt, 2, 'legacy recovery did not count the interrupted attempt')
+    assert.equal(recovered?.owner_agent_id, null, 'legacy recovery left the row owned')
+    assert.match(String(recovered?.error), /legacy/i, 'legacy recovery did not record a reason')
+    await closeDatabase()
+    rmSync(dataDir, { recursive: true, force: true })
   })
 })

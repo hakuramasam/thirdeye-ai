@@ -35,22 +35,13 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
-      - id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
-          private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: thirdeye-ai
-          permission-contents: read
-          permission-pull-requests: read
-          permission-checks: write
       - name: Install dependencies
         id: install
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Validate agent platform contracts
         id: contracts
         run: npm run agent:platforms:check
@@ -65,7 +56,17 @@ jobs:
         run: npm test
       - name: Bundle the staging Worker (dry run only)
         id: worker_bundle
-        run: npx --yes wrangler@latest deploy --dry-run --config wrangler.worker.jsonc
+        run: npx --no-install wrangler deploy --dry-run --config wrangler.worker.jsonc
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
       - name: Publish exact-SHA QA check
         if: always()
         uses: actions/github-script@v7
@@ -120,27 +121,19 @@ jobs:
     env:
       TARGET_SHA: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
       PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
-          private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: thirdeye-ai
-          permission-contents: read
-          permission-pull-requests: read
-          permission-checks: write
       - name: Install dependencies
         id: install
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Dependency vulnerability audit
         id: audit
         continue-on-error: true
@@ -185,29 +178,51 @@ jobs:
             console.error('Dependency audit report is incomplete; refusing a pass.');
             process.exit(1);
           }
-          const changed = execFileSync('git', ['diff', '--name-only', 'origin/main...'+process.env.TARGET_SHA, '--', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).trim();
-          const severe = Object.values(report.vulnerabilities ?? {}).filter(item => ['critical', 'high'].includes(item.severity));
-          if (changed && severe.length) {
-            console.error('High/critical dependency findings exist and this PR changes dependency manifests: ' + changed);
+          const baseRef = process.env.BASE_REF || 'main';
+          execFileSync('git', ['fetch', 'origin', baseRef], { stdio: 'inherit' });
+          const baseSha = execFileSync('git', ['merge-base', 'origin/' + baseRef, process.env.TARGET_SHA], { encoding: 'utf8' }).trim();
+          const changed = execFileSync('git', ['diff', '--name-only', baseSha + '..' + process.env.TARGET_SHA, '--', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).trim();
+          const severe = Object.entries(report.vulnerabilities ?? {}).filter(([, item]) => ['critical', 'high'].includes(item.severity));
+          // Compare the vulnerable package versions the target lockfile resolves against what the
+          // actual PR base resolves: only advisories newly introduced (or worsened by an upgrade)
+          // fail the gate; identical versions in base are reported as existing baseline debt.
+          let baseLock = {};
+          try { baseLock = JSON.parse(execFileSync('git', ['show', baseSha + ':package-lock.json'], { encoding: 'utf8' })); } catch {}
+          const introduced = [];
+          const baseline = [];
+          for (const [name, item] of severe) {
+            const targetVersion = report.packages?.['node_modules/' + name]?.version;
+            const baseVersion = baseLock.packages?.['node_modules/' + name]?.version;
+            if (baseVersion === undefined || targetVersion !== baseVersion) introduced.push(name + '@' + (targetVersion || '?') + ' (base: ' + (baseVersion || 'absent') + ')');
+            else baseline.push(name + '@' + targetVersion);
+          }
+          if (changed && introduced.length) {
+            console.error('This PR introduces or upgrades dependencies with high/critical advisories: ' + introduced.join(', '));
             process.exit(1);
           }
-          const delta = changed
-            ? 'Dependency manifests changed; no high/critical findings were reported.'
-            : 'No dependency manifests changed; reported high/critical findings are existing repository baseline debt, not introduced by this PR.';
+          const delta = !changed
+            ? 'No dependency manifests changed; reported high/critical findings are existing repository baseline debt, not introduced by this PR.'
+            : introduced.length
+              ? 'Introduced high/critical advisories: ' + introduced.join(', ')
+              : 'Dependency manifests changed; all reported high/critical advisories resolve to the same versions as the PR base (baseline debt): ' + baseline.join(', ');
           appendFileSync(process.env.GITHUB_OUTPUT, 'delta=' + delta + '\n');
           console.log(delta);
           NODE
       - name: Diff whitespace and credential scan
         id: diff-scan
+        if: always()
         run: |
-          git fetch origin main
-          git diff --check origin/main...${TARGET_SHA}
-          if git diff --unified=0 origin/main...${TARGET_SHA} | grep -nE '(sk-thirdeye-[A-Za-z0-9]{8,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,})'; then
+          git fetch origin "$BASE_REF"
+          BASE_SHA=$(git merge-base "origin/$BASE_REF" "$TARGET_SHA")
+          echo "Diffing against the actual PR base: $BASE_SHA (origin/$BASE_REF)"
+          git diff --check "$BASE_SHA" "$TARGET_SHA"
+          if git diff --unified=0 "$BASE_SHA" "$TARGET_SHA" | grep -nE '(sk-thirdeye-[A-Za-z0-9]{8,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,})'; then
             echo "::error::A credential-shaped string appears in this diff."
             exit 1
           fi
       - name: Verify runtime and lease security invariants
         id: invariants
+        if: always()
         run: |
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs';
@@ -243,6 +258,16 @@ jobs:
           }
           console.log('All ' + checks.length + ' security invariants passed.');
           NODE
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
       - name: Publish exact-SHA SENTINEL check
         if: always()
         uses: actions/github-script@v7

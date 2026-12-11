@@ -268,7 +268,7 @@ export async function migrate(): Promise<void> {
     `UPDATE agent_tasks
         SET status = 'queued', owner_agent_id = NULL, lease_token = NULL, lease_expires_at = NULL,
             attempt = attempt + 1,
-            error = COALESCE(error, 'Recovered legacy in-progress task without a lease expiry during schema migration'),
+            error = 'Recovered legacy in-progress task without a lease expiry during schema migration',
             updated_at = now()
       WHERE status = 'in_progress' AND (lease_token IS NULL OR lease_expires_at IS NULL)`
   )

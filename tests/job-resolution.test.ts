@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const { migrate, query, one } = await import('../src/db/index.js')
-const { createTask } = await import('../src/agents/tasks.js')
+const { createTask, claimTask, reclaimExpiredTasks } = await import('../src/agents/tasks.js')
 const {
   JOB_RESOLUTION_WORKFLOW,
   JOB_RESOLUTION_PIPELINE_ID,
@@ -250,6 +250,33 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal(unchanged.lease_token, null)
     assert.equal(unchanged.lease_expires_at, null)
     assert.equal(unchanged.claim_generation, 0)
+  })
+
+  it('fences the original worker token across expiry and recovery', async () => {
+    const correlationId = nextCorrelation()
+    const { task } = await openJob({ correlationId, title: 'stale token across recovery' })
+    const owner = jobStages()[0].owner
+    const claimed = await claimTask(task.id, owner)
+    assert.ok(claimed?.lease_token, 'the first worker must hold a real lease token')
+    // The first worker stalls past its lease; recovery requeues the frontier for someone else.
+    await query("UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [task.id])
+    const reclaimed = await reclaimExpiredTasks(25, JOB_RESOLUTION_PIPELINE_ID, correlationId)
+    assert.ok(reclaimed.some((row) => row.id === task.id), 'recovery must requeue the expired frontier')
+    // The original worker wakes up and presents its now-stale token: it must not re-claim,
+    // advance, or mutate the frontier that recovery handed back to the queue.
+    await assert.rejects(
+      () => advanceJob(task.id, { verdict: 'stale worker output' }, owner, claimed!.lease_token!),
+      (err: any) => err instanceof StageOrderError && err.code === 'not_in_progress'
+    )
+    const row = await one(
+      'SELECT status, owner_agent_id, lease_token, claim_generation, error FROM agent_tasks WHERE id = $1',
+      [task.id]
+    ) as any
+    assert.equal(row.status, 'queued')
+    assert.equal(row.owner_agent_id, null)
+    assert.equal(row.lease_token, null)
+    assert.equal(row.claim_generation, 1, 'the stale token must not bump the claim generation')
+    assert.match(String(row.error), /Lease expired/, 'recovery must record the lease-expiry reason')
   })
 
   it('refuses a stage that jumps ahead of the frontier', async () => {

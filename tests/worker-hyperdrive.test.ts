@@ -23,6 +23,19 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
       })
       if (!contextObserved) throw new Error('Hyperdrive request context did not survive an async boundary')
 
+      // Integration probe on a database-backed route: /api/healthz goes through probe() -> query(),
+      // which only reaches the driver when worker.fetch installed the request-scoped context.
+      // A DNS failure inside that context classifies as 'unreachable'; a missing context throws
+      // 'Worker database operation occurred outside its request context', classified as 'error'.
+      const dbBacked = await worker.fetch(
+        new Request('https://staging.example/api/healthz'),
+        { STAGING_DB: { connectionString: 'postgres://worker:secret@hyperdrive.invalid:5432/thirdeye_staging' } }
+      )
+      const dbBackedBody = await dbBacked.json()
+      if (dbBackedBody.database?.error !== 'unreachable') {
+        throw new Error('A database-backed request did not run inside the request-scoped Hyperdrive client context (error class: ' + dbBackedBody.database?.error + ')')
+      }
+
       const malformed = await worker.fetch(
         new Request('https://staging.example/api/agents'),
         { STAGING_DB: { connectionString: 'not-a-postgres-url' } }
@@ -43,6 +56,7 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
       }
       process.stdout.write(JSON.stringify({
         mode: liveBody.mode,
+        dbBackedErrorClass: dbBackedBody.database?.error,
         malformedBindingStatus: malformed.status,
         missingBindingStatus: blocked.status,
       }))
@@ -56,6 +70,6 @@ describe('Cloudflare Hyperdrive Worker entrypoint', () => {
         env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', PREVIEW_DATABASE_URL: '', PGLITE_DIR: 'memory://' },
       }
     )
-    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)!), { mode: 'postgres', malformedBindingStatus: 503, missingBindingStatus: 503 })
+    assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)!), { mode: 'postgres', dbBackedErrorClass: 'unreachable', malformedBindingStatus: 503, missingBindingStatus: 503 })
   })
 })
