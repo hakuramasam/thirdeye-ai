@@ -1,0 +1,19 @@
+extends:
+  - spectral:oas
+
+rules:
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-tags: error
+  operation-tag-defined: error
+  operation-success-response: error
+  operation-summary-required:
+    description: Every operation must include a concise summary.
+    severity: error
+    given: $.paths[*][get,put,post,delete,options,head,patch,trace]
+    then:
+      field: summary
+      function: truthy
+  info-contact: warn
+
+# Rule identifiers are validated by the Scalar CLI governance job.
