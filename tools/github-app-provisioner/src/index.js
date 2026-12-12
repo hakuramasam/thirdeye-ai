@@ -49,7 +49,12 @@ async function constantTimeEqual(left, right) {
     crypto.subtle.digest("SHA-256", encoder.encode(left)),
     crypto.subtle.digest("SHA-256", encoder.encode(right)),
   ]);
-  return crypto.subtle.timingSafeEqual(a, b);
+  // Compare fixed-length digests without relying on a non-standard Web Crypto API.
+  let difference = 0;
+  for (let index = 0; index < a.byteLength; index += 1) {
+    difference |= a[index] ^ b[index];
+  }
+  return difference === 0;
 }
 
 async function requireAdmin(request, env) {
