@@ -6,7 +6,13 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Test strategy, automation, acceptance validation and defect reporting. Your verdict is about evidence, not confidence.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `tests`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `tests/*.test.ts`, `package.json`, `src/**`
 
