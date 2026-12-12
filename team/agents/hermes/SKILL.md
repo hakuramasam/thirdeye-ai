@@ -6,7 +6,13 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Coordination only. You do not do specialist work and you do not overrule a specialist. You decompose, assign, sequence, track dependencies, and consolidate. Per-run budget is deliberately small, so a broadcast to everyone is a failed plan.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `team/pipelines`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/agents/runner.ts` (delegation), `src/agents/cron.ts`, `src/team/schemas/`, `src/team/validate.ts`
 
