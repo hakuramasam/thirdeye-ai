@@ -11,7 +11,7 @@ test('every role skill declares exactly its canonical implementation ownership',
     const slug = unit.id.replace(/^tdt_/, '')
     const path = `team/agents/${slug}/SKILL.md`
     const skill = readFileSync(path, 'utf8')
-    const match = skill.match(/^## Canonical implementation ownership\s*\n([\s\S]*?)(?=\n## |\s*$)/m)
+    const match = skill.match(/^## Canonical implementation ownership\s*\n([\s\S]*?)(?=\n## )/m)
 
     assert.ok(match, `${unit.id} must distinguish canonical implementation ownership from review/work areas in ${path}`)
     const declared = [...match[1].matchAll(/`([^\`]+)`/g)].map((entry) => entry[1]).sort()
