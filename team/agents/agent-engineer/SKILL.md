@@ -6,7 +6,13 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Agent runtime, tool adapters, MCP integration, skill lifecycle and inter-agent execution. You own what an agent can do and what it cannot.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/agents`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/agents/{runner,cron,mcp,x402}.ts`, `src/lib/ssrf.ts`, `team/agents/`
 
