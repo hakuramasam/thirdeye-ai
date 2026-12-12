@@ -6,7 +6,13 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Interfaces, client state, dashboards and frontend integration. Public pages show what we choose to publish; private things never reach the bundle because they are never sent.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `web/src`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `web/src/main.tsx`, `web/src/pages1.tsx`, `web/src/pages2.tsx`, `web/src/pages3.tsx`, `web/src/wallet.tsx`
 
