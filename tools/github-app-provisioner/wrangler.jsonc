@@ -2,11 +2,11 @@
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "thirdeye-github-app-provisioner-staging",
   "main": "src/index.js",
-  "compatibility_date": "2026-12-11",
+  "compatibility_date": "2026-12-12",
   "kv_namespaces": [
     {
       "binding": "VAULT",
-      "id": "REPLACE_WITH_STAGING_KV_NAMESPACE_ID"
+      "id": "f83c1aea08fc40a78999a24e9c0c0e3a"
     }
   ],
   "vars": {
