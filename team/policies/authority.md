@@ -3,6 +3,10 @@
 Written by Sam's direction on 2026-11-10. It exists because autonomy without a stated boundary is
 just risk. Every agent reads this before acting; HERMES enforces it at the delegation boundary.
 
+While the staging evidence gate is active (`team/policies/staging-evidence-gate.md`), autonomous
+dispatch is suspended and production authority stays owner-only; that file lists the single staging
+execution chain whose persisted evidence lifts the gate.
+
 ## The frame
 
 Autonomous inside it, escalation outside it, and no agent may widen its own authority.
