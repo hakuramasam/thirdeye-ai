@@ -5,6 +5,7 @@ import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
 import { callMockChat, callMockStream } from './mock.js'
 import { callOpenAIChat, callOpenAIStream } from './openai.js'
+import { providerKeyNameFromBaseUrl } from './provider-name.js'
 
 export class UpstreamError extends Error {
   status: number
