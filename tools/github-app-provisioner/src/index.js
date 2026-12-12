@@ -45,16 +45,15 @@ function fromBase64(value) {
 
 async function constantTimeEqual(left, right) {
   const encoder = new TextEncoder();
-  const [a, b] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(left)),
-    crypto.subtle.digest("SHA-256", encoder.encode(right)),
-  ]);
-  // Compare fixed-length digests without relying on a non-standard Web Crypto API.
-  let difference = 0;
-  for (let index = 0; index < a.byteLength; index += 1) {
-    difference |= a[index] ^ b[index];
-  }
-  return difference === 0;
+  const message = encoder.encode("thirdeye-github-app-provisioner-auth-check");
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(left), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const verifier = await crypto.subtle.importKey(
+    "raw", encoder.encode(right), { name: "HMAC", hash: "SHA-256" }, false, ["verify"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, message);
+  return crypto.subtle.verify("HMAC", verifier, signature, message);
 }
 
 async function requireAdmin(request, env) {
