@@ -104,6 +104,23 @@ describe('canonical team-agent role bindings', () => {
     assert.equal(claimed?.user_id, ownerId)
   })
 
+  it('allows exactly one winner when two concurrent claims race for the same task', async () => {
+    const task = await createTask({
+      correlationId: `corr_race_${suffix}`, title: 'concurrent task claim',
+      instruction: 'prove atomic claim ownership under concurrent requests',
+    })
+    assert.equal(await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa'), true)
+    const claims = await Promise.all([
+      claimTeamTask(principals.qa.keyId, task.id),
+      claimTeamTask(principals.qa.keyId, task.id),
+    ])
+    assert.equal(claims.filter(Boolean).length, 1)
+    assert.equal(claims.filter((claim) => claim === null).length, 1)
+    const stored = await readTeamTask(principals.qa.keyId, task.id)
+    assert.equal(stored?.owner_agent_id, principals.qa.agentId)
+    assert.equal(stored?.status, 'in_progress')
+  })
+
   it('scopes artifact reads to the exact task and assigned role', async () => {
     const task = await createTask({
       correlationId: `corr_art_${suffix}`, title: 'artifact authorization',
@@ -131,6 +148,7 @@ describe('canonical team-agent role bindings', () => {
     assert.equal(done?.status, 'completed')
     assert.deepEqual(done?.result, { verdict: 'pass' })
   })
+
   it('revokes a role fail-closed and permits only an explicit audited rebind', async () => {
     assert.equal(await revokeTeamAgentRoleBinding('tdt_qa', ownerId), true)
     assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
@@ -148,5 +166,4 @@ describe('canonical team-agent role bindings', () => {
     assert.equal(rebound.status, 'active')
     assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
   })
-
 })
