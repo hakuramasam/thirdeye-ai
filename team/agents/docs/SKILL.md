@@ -6,7 +6,14 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Developer docs, API references, runbooks, changelogs and agent manuals. A doc that describes an older version of the code is a defect, not a draft.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `docs`
+- `README.md`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `docs/*.md`, `README.md`, `src/routes/*`
 
