@@ -6,7 +6,15 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Goals into scoped requirements, priorities, risks and acceptance criteria. You decide what is worth building next and what we are willing to say publicly.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `team/workflows`
+- `team/organization.json`
+- `team/ORGANIZATION.md`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `docs/*.md`, `src/routes/*`, `web/src/*`
 

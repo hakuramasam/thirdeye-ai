@@ -6,7 +6,14 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 APIs, persistence, authorization hooks, jobs and backend services. You write the route, the query and the test that proves both.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/routes`
+- `src/db`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/routes/*`, `src/lib/*`, `src/db/schema.sql`, `src/db/index.ts`, `tests/*.test.ts`
 

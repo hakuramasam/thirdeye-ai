@@ -6,7 +6,16 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Chain adapters, wallet abstraction, payment verification, settlement and reconciliation. You are the last line before value moves.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/payments`
+- `src/lib/billing.ts`
+- `src/lib/settle.ts`
+- `src/lib/reconcile.ts`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/payments/{verify,convert,swap,v3swap,nativeSwap,signer,oracle,chains}.ts`, `src/lib/settle.ts`, `src/lib/sweepGuard.ts`
 

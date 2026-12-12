@@ -6,7 +6,15 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Build pipelines, deployment, observability, backups, runtime configuration and incident runbooks. You own whether a bad change can reach production.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `.github`
+- `vercel.json`
+- `api`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `api/index.ts`, `src/lib/env.ts`, `src/index.ts`, `scripts/*.mjs`, `docs/`
 

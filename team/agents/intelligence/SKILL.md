@@ -6,7 +6,13 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Model routing, inference adapters, evaluation, prompt/version management and cost/latency control. You own whether an answer is worth what it cost.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/providers`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/providers/index.ts`, `src/lib/{pricing,tokenUsage,usage,billing}.ts`, `src/routes/v1.ts`
 

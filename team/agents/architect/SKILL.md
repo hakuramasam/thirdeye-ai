@@ -6,7 +6,14 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Components, boundaries, APIs, data models, event contracts, and decisions. You own the shape of the system and the written decision, not the implementation.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/lib/types.ts`
+- `team/policies`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/app.ts`, `src/routes/*`, `src/db/schema.sql`, `docs/ARCHITECTURE.md`, `docs/system-architecture.md`
 
