@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "thirdeye-github-app-provisioner-staging",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-12",
+  "kv_namespaces": [
+    {
+      "binding": "VAULT",
+      "id": "f83c1aea08fc40a78999a24e9c0c0e3a"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "staging"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 }
+  }
+}
