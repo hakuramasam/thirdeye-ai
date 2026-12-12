@@ -21,6 +21,17 @@ New registrations:
 
 The existing `thirdeye-qa` and `thirdeye-sentinel` Apps are intentionally excluded from creation. They need a separate owner-led settings/credential audit.
 
+## Staging Cloudflare resources
+
+The dedicated KV namespace has been created in the `ThirdeyeAI.FS.KG` Cloudflare account:
+
+- Namespace title: `thirdeye-github-app-provisioner-staging-vault`
+- Namespace ID: `f83c1aea08fc40a78999a24e9c0c0e3a`
+- Worker name: `thirdeye-github-app-provisioner-staging`
+- Binding: `VAULT`
+
+`wrangler.jsonc` now binds this exact namespace. The Worker has **not** been deployed and no Worker secrets have been configured.
+
 ## Security model
 
 - GitHub's official Manifest flow is used: an owner submits a POST form to `https://github.com/settings/apps/new`, GitHub redirects to `/callback`, and the Worker exchanges the one-time code at `POST /app-manifests/{code}/conversions`.
@@ -32,18 +43,33 @@ The existing `thirdeye-qa` and `thirdeye-sentinel` Apps are intentionally exclud
 - No repository installation is performed by this service. Install each App manually on `thirdeye-ai` only after verifying its owner and permissions.
 - No installation token is minted in this initial milestone. That is a separate, audited capability after the Apps are installed.
 
-## Required staging setup (not performed by this PR)
+## Required staging secrets (not configured)
 
-1. Create a dedicated staging Worker named `thirdeye-github-app-provisioner-staging`.
-2. Create a dedicated KV namespace and bind it as `VAULT`.
-3. Add secrets:
-   - `BOOTSTRAP_ADMIN_TOKEN`: a long random administrator token.
-   - `CREDENTIAL_ENCRYPTION_KEY`: base64 encoding of exactly 32 random bytes (generate locally with `openssl rand -base64 32`; never send it in chat or commit it).
-4. Keep the Worker on its `workers.dev` hostname initially. Do not add a production route or custom domain.
-5. Set the Worker compatibility date to the current date when deployment is approved. Generate binding types from the final config before building.
+Configure these as **Worker secrets**, never as `vars`, source files, GitHub commits, or chat messages:
+
+- `BOOTSTRAP_ADMIN_TOKEN`: a long random administrator bearer token.
+- `CREDENTIAL_ENCRYPTION_KEY`: base64 encoding of exactly 32 cryptographically random bytes.
+
+Generate values locally on a trusted machine and retain them in an approved secrets manager. For example, from a shell with OpenSSL and Wrangler available:
+
+```sh
+openssl rand -hex 32 | npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN --config tools/github-app-provisioner/wrangler.jsonc
+openssl rand -base64 32 | npx wrangler secret put CREDENTIAL_ENCRYPTION_KEY --config tools/github-app-provisioner/wrangler.jsonc
+```
+
+Run these commands only after the Worker script has been created in the intended staging account and deployment/setup is explicitly approved. Keep the generated values private; do not paste them into this repository or this chat. If the secret command cannot target a not-yet-created script, first create the staging Worker through the approved deployment workflow, then set the secrets immediately and verify configuration without exposing values.
+
+## Staging validation and deployment gates
+
+1. Confirm the Cloudflare account is `ThirdeyeAI.FS.KG` and the `VAULT` namespace ID matches the value above.
+2. Validate the config and Worker locally; add automated Worker tests before any live registration flow.
+3. Create/configure the staging Worker only after explicit deployment approval.
+4. Configure both Worker secrets through Wrangler's secret interface; never put secret values in `wrangler.jsonc`.
+5. Keep the Worker on its `workers.dev` hostname initially. Do not add a production route or custom domain.
 6. Verify `GET /health` reports `environment: staging` and `provisioning_enabled: true`.
+7. Exercise a non-production registration test and confirm encrypted storage plus non-secret status output before owner-authorized real App registrations.
 
-The Worker config intentionally does not include a fabricated KV namespace ID. Add the real staging namespace binding only after it has been created in the intended Cloudflare account.
+The Worker compatibility date is pinned to `2026-12-12`. Revisit it only as part of a tested compatibility update.
 
 ## Start a registration
 
