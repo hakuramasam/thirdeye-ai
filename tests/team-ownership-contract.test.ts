@@ -14,7 +14,7 @@ test('every role skill declares exactly its canonical implementation ownership',
     const match = skill.match(/^## Canonical implementation ownership\s*\n([\s\S]*?)(?=\n## )/m)
 
     assert.ok(match, `${unit.id} must distinguish canonical implementation ownership from review/work areas in ${path}`)
-    const declared = [...match[1].matchAll(/`([^\`]+)`/g)].map((entry) => entry[1]).sort()
+    const declared = [...match[1].matchAll(/^- `([^`]+)`$/gm)].map((entry) => entry[1]).sort()
     assert.deepEqual(
       declared,
       [...unit.owns_paths].sort(),
