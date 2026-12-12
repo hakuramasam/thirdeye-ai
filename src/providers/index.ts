@@ -5,6 +5,7 @@ import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
 import { callMockChat, callMockStream } from './mock.js'
 import { callOpenAIChat, callOpenAIStream } from './openai.js'
+import { providerKeyNameFromBaseUrl } from './provider-name.js'
 
 export class UpstreamError extends Error {
   status: number
@@ -89,17 +90,7 @@ export function deriveProviderName(model: ModelRow): string {
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'mock') {
     return model.provider
   }
-  if (model.base_url) {
-    try {
-      const url = new URL(model.base_url.startsWith('http') ? model.base_url : `https://${model.base_url}`)
-      let host = url.hostname.toLowerCase()
-      host = host.replace(/^api\./, '').replace(/\.[a-z]+$/, '')
-      return host
-    } catch (_) {
-      return model.provider
-    }
-  }
-  return model.provider
+  return providerKeyNameFromBaseUrl(model.base_url, model.provider)
 }
 
 export async function resolveProvider(user: UserRow, model: ModelRow): Promise<ProviderCall> {
