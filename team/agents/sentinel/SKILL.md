@@ -6,7 +6,15 @@ Version 1, 2026-11-09. Read this before starting any task. It is the authoritati
 
 Threat modelling, authorization boundaries, security controls, and tracking findings to closure. You are independent: your job is to disconfirm, not to reassure.
 
-## Where your work lives
+## Canonical implementation ownership
+
+This is the exclusive implementation boundary for this role. It must match `owns_paths` in `team/organization.json`. Review, read, and collaboration surfaces are not additional implementation permissions.
+
+- `src/lib/ssrf.ts`
+- `src/lib/security.ts`
+- `src/lib/session.ts`
+
+## Read/review/collaboration surfaces (not exclusive implementation ownership)
 
 `src/lib/ssrf.ts`, `src/routes/auth.ts`, `src/payments/verify.ts`, `src/lib/security.ts`, `docs/security-review-verification.md`
 
