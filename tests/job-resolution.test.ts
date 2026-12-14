@@ -90,31 +90,35 @@ describe('PH2-005 job resolution queue', () => {
     }
 
     let artifactReads = 0
+    let testStageArtifactReads = 0
     let readCallId = 0
     const llm: any = {
       call: async (params: any) => {
         const userMessage = params.messages?.find((message: any) => message.role === 'user')
         const instruction = String(userMessage?.content ?? '')
-        const artifactMatch = instruction.match(/Upstream artifact address: (art_[0-9a-f]{20})/)
-        const alreadyRead = params.messages?.some((message: any) =>
-          message.role === 'tool' && String(message.content ?? '').includes('stage evidence: verified by runner')
-        )
-        if (artifactMatch && !alreadyRead) {
-          readCallId += 1
-          return {
-            content: '',
-            tool_calls: [{
-              id: `read_artifact_${readCallId}`, type: 'function',
-              function: { name: 'read_artifact', arguments: JSON.stringify({ id: artifactMatch[1] }) },
-            }],
-            prompt_tokens: 1, completion_tokens: 1,
+        const artifactIds = [...instruction.matchAll(/art_[0-9a-f]{20}/g)].map((match: RegExpMatchArray) => match[0])
+        const toolMessages = params.messages?.filter((message: any) => message.role === 'tool') ?? []
+        const missing = artifactIds.filter((id: string) => !toolMessages.some((message: any) => String(message.content ?? '').includes(id)))
+        if (missing.length > 0) {
+          const calls = missing.map((id: string) => ({
+            id: `read_artifact_${++readCallId}`, type: 'function' as const,
+            function: { name: 'read_artifact', arguments: JSON.stringify({ id }) },
+          }))
+          return { content: '', tool_calls: calls, prompt_tokens: 1, completion_tokens: 1 }
+        }
+        if (artifactIds.length > 0) {
+          artifactReads += artifactIds.length
+          if (instruction.includes('Stage 5/9 "test"')) testStageArtifactReads = artifactIds.length
+          for (const message of toolMessages) {
+            if (artifactIds.some((id: string) => String(message.content ?? '').includes(id))) {
+              const read = JSON.parse(String(message.content))
+              assert.ok(read.content, 'artifact read tool must return the complete persisted evidence body')
+            }
           }
         }
-        if (artifactMatch && alreadyRead) artifactReads += 1
         return { content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }
       },
     }
-    let cancelRequested = false
     const cancelledRun = await dispatchJob(
       { correlationId, title: 'integration lifecycle smoke test' },
       user,
@@ -140,6 +144,7 @@ describe('PH2-005 job resolution queue', () => {
     assert.ok(Number((await readJob(correlationId))[0].claim_generation) > cancelledGeneration,
       'a restarted dispatcher must recover the expired lease with a new claim generation')
     assert.ok(artifactReads >= 1, 'downstream specialists must invoke read_artifact on predecessor evidence')
+    assert.equal(testStageArtifactReads, 2, 'QA test stage must receive both pull_request and acceptance_criteria artifacts')
     assert.equal(result.completed, false, 'production release must remain owner-gated')
     assert.deepEqual(result.stages, jobStageIds().slice(0, 8), 'runner should execute through release readiness and expose the queued release gate')
     const persisted = await readJob(correlationId)
