@@ -169,7 +169,8 @@ describe('canonical team-agent role bindings', () => {
     const first = await claimTeamTask(activeQaKeyId || principals.qa.keyId, task.id)
     assert.ok(first)
     await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [task.id])
-    assert.equal(await recoverExpiredTeamTask(principals.sentinel.keyId, task.id), null)
+    await assert.rejects(() => recoverExpiredTeamTask(principals.sentinel.keyId, task.id),
+      (error: any) => error instanceof TeamBindingError && error.code === 'dispatch_forbidden')
     const recovered = await recoverExpiredTeamTask(principals.hermes.keyId, task.id)
     assert.equal(recovered?.status, 'blocked')
     assert.equal(recovered?.owner_agent_id, null)
@@ -204,7 +205,7 @@ describe('canonical team-agent role bindings', () => {
     await assignTaskToTeamRole(principals.hermes.keyId, consumer.id, 'tdt_sentinel')
     await claimTeamTask(principals.sentinel.keyId, consumer.id)
     assert.equal((await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id))?.id, artifact.id)
-    assert.equal(await readTeamTaskArtifact(principals.qa.keyId, artifact.id), null)
+    assert.equal(await readTeamTaskArtifact(principals.hermes.keyId, artifact.id), null)
   })
 
   it('requires the bound owner role to complete its claimed task', async () => {
