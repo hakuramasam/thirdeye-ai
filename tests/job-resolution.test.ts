@@ -154,11 +154,12 @@ describe('PH2-005 job resolution queue', () => {
       assert.equal(row.owner_agent_id, rolePrincipals[String(row.owner_team_agent_id)].agentId)
       assert.equal(row.owner_team_agent_id, jobStages().find((stage) => stage.id === row.stage_id)?.owner)
       const artifacts = await query(
-        `SELECT id, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
+        `SELECT id, kind, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
         [userId, row.id]
       )
       assert.equal(artifacts.rowCount, 1, `${row.stage_id} must persist one addressable runner artifact`)
       assert.equal(artifacts.rows[0].stage_id, row.stage_id)
+      assert.equal(artifacts.rows[0].kind, jobStages().find((stage) => stage.id === row.stage_id)?.produces)
       assert.equal(artifacts.rows[0].pipeline_id, JOB_RESOLUTION_PIPELINE_ID)
       assert.deepEqual(row.artifacts, [artifacts.rows[0].id], 'task must persist its addressable artifact reference')
     }
