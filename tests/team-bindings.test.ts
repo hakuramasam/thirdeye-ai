@@ -28,6 +28,7 @@ describe('canonical team-agent role bindings', () => {
   const ownerId = randomUUID()
   const suffix = randomUUID().replace(/-/g, '').slice(0, 10)
   const principals: Record<string, { agentId: string; keyId: string }> = {}
+  let activeQaKeyId = ''
 
   before(async () => {
     await migrate()
@@ -169,6 +170,7 @@ describe('canonical team-agent role bindings', () => {
     })
     assert.equal(rebound.api_key_id, replacementKeyId)
     assert.equal(rebound.status, 'active')
+    activeQaKeyId = replacementKeyId
     assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
   })
 
@@ -178,7 +180,7 @@ describe('canonical team-agent role bindings', () => {
       instruction: 'only the current claim generation may complete this task',
     })
     assert.equal(await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa'), true)
-    const claimed = await claimTeamTask(principals.qa.keyId, task.id)
+    const claimed = await claimTeamTask(activeQaKeyId || principals.qa.keyId, task.id)
     assert.ok(claimed)
     assert.equal(typeof claimed.lease_token, 'string')
     assert.ok(claimed.lease_token.length >= 32)
@@ -186,14 +188,14 @@ describe('canonical team-agent role bindings', () => {
     assert.ok(new Date(claimed.lease_expires_at).getTime() > Date.now())
 
     const staleCompletion = await (completeTeamTask as any)(
-      principals.qa.keyId, task.id, { verdict: 'stale' }, undefined,
+      activeQaKeyId || principals.qa.keyId, task.id, { verdict: 'stale' }, undefined,
       { leaseToken: 'stale-lease-token', claimGeneration: 1 },
     )
     assert.equal(staleCompletion, null)
-    assert.equal((await readTeamTask(principals.qa.keyId, task.id))?.status, 'in_progress')
+    assert.equal((await readTeamTask(activeQaKeyId || principals.qa.keyId, task.id))?.status, 'in_progress')
 
     const completed = await (completeTeamTask as any)(
-      principals.qa.keyId, task.id, { verdict: 'current' }, undefined,
+      activeQaKeyId || principals.qa.keyId, task.id, { verdict: 'current' }, undefined,
       { leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation },
     )
     assert.equal(completed?.status, 'completed')
