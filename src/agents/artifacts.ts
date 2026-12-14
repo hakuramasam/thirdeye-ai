@@ -20,6 +20,7 @@ import { recordArtifactEvent, type AuditContext } from './audit-log.js'
 /** Kinds a producer may declare. Pipeline stages name their output, so these mirror those names. */
 export const ARTIFACT_KINDS = [
   'task',
+  'task_plan',
   'acceptance_criteria',
   'design',
   'diagnosis',
@@ -28,6 +29,8 @@ export const ARTIFACT_KINDS = [
   'test_report',
   'review',
   'release',
+  'release_plan',
+  'closure',
   'changelog_entry',
   'report',
   'note',
