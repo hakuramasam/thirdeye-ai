@@ -591,7 +591,7 @@ async function runAgentInner(
               const offset = Math.max(0, Number(args.offset ?? 0) || 0)
               const limit = Math.min(Math.max(1, Number(args.limit ?? MAX_ARTIFACT_READ_CHARS) || MAX_ARTIFACT_READ_CHARS), MAX_ARTIFACT_READ_CHARS)
               if (deps.teamApiKeyId) {
-                const row = await readTeamTaskArtifact(deps.teamApiKeyId, id)
+                const row = await readTeamTaskArtifact(deps.teamApiKeyId, id, deps.taskId)
                 if (!row) {
                   denied = 'artifact is not attached to this role task or its direct predecessor'
                   result = 'Artifact unavailable: this role is not authorized to read it.'
