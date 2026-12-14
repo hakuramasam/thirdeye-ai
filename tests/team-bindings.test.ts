@@ -166,4 +166,33 @@ describe('canonical team-agent role bindings', () => {
     assert.equal(rebound.status, 'active')
     assert.equal(await resolveTeamAgentBinding(principals.qa.keyId), null)
   })
+
+  it('fences role-bound completion with the exact claim lease and generation', async () => {
+    const task = await createTask({
+      correlationId: `corr_fence_${suffix}`, title: 'lease-fenced role task',
+      instruction: 'only the current claim generation may complete this task',
+    })
+    assert.equal(await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa'), true)
+    const claimed = await claimTeamTask(principals.qa.keyId, task.id)
+    assert.ok(claimed)
+    assert.equal(typeof claimed.lease_token, 'string')
+    assert.ok(claimed.lease_token.length >= 32)
+    assert.equal(claimed.claim_generation, 1)
+    assert.ok(new Date(claimed.lease_expires_at).getTime() > Date.now())
+
+    const staleCompletion = await (completeTeamTask as any)(
+      principals.qa.keyId, task.id, { verdict: 'stale' }, undefined,
+      { leaseToken: 'stale-lease-token', claimGeneration: 1 },
+    )
+    assert.equal(staleCompletion, null)
+    assert.equal((await readTeamTask(principals.qa.keyId, task.id))?.status, 'in_progress')
+
+    const completed = await (completeTeamTask as any)(
+      principals.qa.keyId, task.id, { verdict: 'current' }, undefined,
+      { leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation },
+    )
+    assert.equal(completed?.status, 'completed')
+    assert.deepEqual(completed?.result, { verdict: 'current' })
+  })
+
 })
