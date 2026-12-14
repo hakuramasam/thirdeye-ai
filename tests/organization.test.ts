@@ -174,6 +174,15 @@ test('the feature pipeline contains every job-resolution step that is a pipeline
   }
 })
 
+test('production release stages belong to DevOps and still require owner approval', () => {
+  for (const { file, doc } of pipelines) {
+    const release = doc.stages.find((stage: any) => stage.id === 'release')
+    assert.ok(release, `${file} must define a release stage`)
+    assert.equal(release.owner, 'tdt_devops', `${file}: deployment execution belongs to DevOps`)
+    assert.equal(release.approval, 'owner', `${file}: production release remains owner-gated`)
+  }
+})
+
 test('release readiness precedes release and release needs the owner', () => {
   const feature = pipelines.find((p) => p.doc.id === 'feature')!.doc.stages as any[]
   const ids = feature.map((s) => s.id)
