@@ -91,7 +91,7 @@ describe('PH2-005 job resolution queue', () => {
 
     let artifactReads = 0
     let readCallId = 0
-    const llm = {
+    const llm: any = {
       call: async (params: any) => {
         const userMessage = params.messages?.find((message: any) => message.role === 'user')
         const instruction = String(userMessage?.content ?? '')
