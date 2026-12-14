@@ -380,6 +380,7 @@ export async function advanceJob(
              JOIN agent_tasks producer ON producer.id = ar.task_id
             WHERE producer.user_id = $1 AND producer.correlation_id = $2
               AND producer.pipeline_id = $3 AND producer.status = 'completed'
+              AND ar.id IN (SELECT jsonb_array_elements_text(COALESCE(producer.artifacts, '[]'::jsonb)))
               AND producer.stage_id = ANY($4::text[]) AND ar.kind = ANY($5::text[])
             ORDER BY producer.stage_id, ar.kind, ar.version DESC`,
           [row.user_id, row.correlation_id, JOB_RESOLUTION_PIPELINE_ID, priorStageIds, consumedKinds]
