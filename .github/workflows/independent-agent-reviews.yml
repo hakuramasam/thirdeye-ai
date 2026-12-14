@@ -71,7 +71,7 @@ jobs:
           fi
       - id: app-token
         if: steps.app-credentials.outputs.available == 'true'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
           private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
@@ -289,7 +289,7 @@ jobs:
           fi
       - id: app-token
         if: steps.app-credentials.outputs.available == 'true'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
           private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
