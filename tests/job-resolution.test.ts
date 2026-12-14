@@ -89,8 +89,30 @@ describe('PH2-005 job resolution queue', () => {
       })
     }
 
+    let artifactReads = 0
+    let readCallId = 0
     const llm = {
-      call: async () => ({ content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }),
+      call: async (params: any) => {
+        const userMessage = params.messages?.find((message: any) => message.role === 'user')
+        const instruction = String(userMessage?.content ?? '')
+        const artifactMatch = instruction.match(/Upstream artifact address: (art_[0-9a-f]{20})/)
+        const alreadyRead = params.messages?.some((message: any) =>
+          message.role === 'tool' && String(message.content ?? '').includes('stage evidence: verified by runner')
+        )
+        if (artifactMatch && !alreadyRead) {
+          readCallId += 1
+          return {
+            content: '',
+            tool_calls: [{
+              id: `read_artifact_${readCallId}`, type: 'function',
+              function: { name: 'read_artifact', arguments: JSON.stringify({ id: artifactMatch[1] }) },
+            }],
+            prompt_tokens: 1, completion_tokens: 1,
+          }
+        }
+        if (artifactMatch && alreadyRead) artifactReads += 1
+        return { content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }
+      },
     }
     const result = await dispatchJob(
       { correlationId, title: 'integration lifecycle smoke test' },
@@ -98,6 +120,7 @@ describe('PH2-005 job resolution queue', () => {
       { llm, allowWrite: false }
     )
 
+    assert.ok(artifactReads >= 1, 'downstream specialists must invoke read_artifact on predecessor evidence')
     assert.equal(result.completed, false, 'production release must remain owner-gated')
     assert.deepEqual(result.stages, jobStageIds().slice(0, 8), 'runner should execute through release readiness and expose the queued release gate')
     const persisted = await readJob(correlationId)
