@@ -421,13 +421,11 @@ export async function dispatchJob(
       const recovered = await recoverExpiredTeamTask(hermes.api_key_id, frontier.row.id)
       if (!recovered) throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" still has a live lease; do not dispatch it twice`)
       cursor = recovered
-    }
-    if (frontier.row?.status === 'failed') {
+    } else if (frontier.row?.status === 'failed') {
       return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
-    }
-    if (frontier.row && frontier.row.status !== 'in_progress') {
+    } else if (frontier.row) {
       cursor = frontier.row
-    } else if (!frontier.row) {
+    } else {
       const prior = existingRows[existingRows.length - 1]
       cursor = await createTask({
         id: jobTaskId(input.correlationId, frontier.stage.id),
