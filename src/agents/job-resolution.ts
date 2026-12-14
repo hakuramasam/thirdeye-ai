@@ -25,6 +25,7 @@ import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.
 
 import { query, one, tx } from '../db/index.js'
 import { createTask, claimTask, failTask, type AgentTaskRow } from './tasks.js'
+import { resolveTeamAgentBindingForRole, assignTaskToTeamRole, claimTeamTask, failTeamTask } from './team-bindings.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -281,7 +282,12 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * a row whose stage is not the job's frontier is refused, so neither a caller nor a model can
  * jump to `release` because it feels finished.
  */
-export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
+export async function advanceJob(
+  taskId: string,
+  output?: unknown,
+  ownerAgentId?: string,
+  claim?: { leaseToken: string; claimGeneration: number }
+): Promise<AdvanceResult> {
   return tx(async (q) => {
     const targetResult = await q(
       `SELECT * FROM agent_tasks WHERE id = $1 FOR UPDATE`,
@@ -349,10 +355,14 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       `UPDATE agent_tasks
           SET status = 'completed', result = $2::jsonb,
               artifacts = COALESCE($3::jsonb, artifacts),
-              completed_at = now(), updated_at = now()
+              completed_at = now(), updated_at = now(),
+              lease_token = CASE WHEN $5::text IS NULL THEN lease_token ELSE NULL END,
+              lease_expires_at = CASE WHEN $5::text IS NULL THEN lease_expires_at ELSE NULL END
         WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+          AND ($5::text IS NULL OR (lease_token = $5 AND claim_generation = $6 AND lease_expires_at > now()))
         RETURNING *`,
-      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
+      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner,
+        claim ? createHash('sha256').update(claim.leaseToken).digest('hex') : null, claim?.claimGeneration ?? null]
     )
     if (!done.rows[0]) throw new StageOrderError('not_in_progress', `task ${current.id} could not be completed by its claimed owner`)
     const completed = done.rows[0] as AgentTaskRow
@@ -442,16 +452,28 @@ export async function dispatchJob(
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
 
+    const hermes = await resolveTeamAgentBindingForRole('tdt_hermes', user.id)
+    if (!hermes || !hermes.dispatches) {
+      throw new StageOrderError('owner_unavailable', 'The HERMES role has no active, owner-matched dispatch binding')
+    }
+    const roleBinding = await resolveTeamAgentBindingForRole(stage.owner as any, user.id)
+    if (!roleBinding) {
+      throw new StageOrderError('owner_unavailable', `workflow role "${stage.owner}" has no active owner-matched runtime binding`)
+    }
+    if (!cursor.owner_team_agent_id) {
+      const assigned = await assignTaskToTeamRole(hermes.api_key_id, cursor.id, stage.owner as any)
+      if (!assigned) throw new StageOrderError('claim_lost', `task ${cursor.id} could not be assigned to "${stage.owner}"`)
+    }
     const agent = (await one(
       `SELECT * FROM agents WHERE id = $1 AND user_id = $2 AND status = 'active' LIMIT 1`,
-      [stage.owner, user.id]
+      [roleBinding.runtime_agent_id, user.id]
     )) as AgentRow | null
     if (!agent) {
-      throw new StageOrderError('owner_unavailable', `workflow owner "${stage.owner}" is not an active agent in this account`)
+      throw new StageOrderError('owner_unavailable', `workflow role "${stage.owner}" has no active runtime agent`)
     }
 
-    const claimed = await claimTask(cursor.id, agent.id)
-    if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} was claimed by another worker`)
+    const claimed = await claimTeamTask(roleBinding.api_key_id, cursor.id)
+    if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} was not claimable by its bound role`)
 
     const result = await runAgent(agent, claimed.instruction, user, {
       ...deps,
@@ -463,7 +485,10 @@ export async function dispatchJob(
     })
 
     if (result.status !== 'success') {
-      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed')
+      const failed = await failTeamTask(roleBinding.api_key_id, claimed.id, result.error ?? 'agent run failed', {
+        leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation,
+      })
+      if (!failed) throw new StageOrderError('claim_lost', `task ${claimed.id} lost its lease before failure could be recorded`)
       rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
@@ -471,9 +496,14 @@ export async function dispatchJob(
     const advanced = await advanceJob(
       claimed.id,
       { runId: result.runId, artifact: result.artifact ?? null, output: result.output },
-      agent.id
+      agent.id,
+      { leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation }
     )
     rows[rows.length - 1] = advanced.completed
+    if (advanced.next) {
+      const assigned = await assignTaskToTeamRole(hermes.api_key_id, advanced.next.task.id, advanced.next.stage.owner as any)
+      if (!assigned) throw new StageOrderError('owner_unavailable', `next stage ${advanced.next.stage.id} could not be assigned to ${advanced.next.stage.owner}`)
+    }
     if (!advanced.next) return { correlationId: input.correlationId, stages, rows, completed: true }
 
     stages.push(advanced.next.stage.id)

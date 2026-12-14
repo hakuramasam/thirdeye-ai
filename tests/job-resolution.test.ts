@@ -1,4 +1,6 @@
 process.env.PGLITE_DIR = 'memory://'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENABLED = 'true'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENV = 'staging'
 
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -7,6 +9,7 @@ import { readFileSync } from 'node:fs'
 
 const { migrate, query, one } = await import('../src/db/index.js')
 const { createTask } = await import('../src/agents/tasks.js')
+const { bindTeamAgentRole } = await import('../src/agents/team-bindings.js')
 const {
   JOB_RESOLUTION_WORKFLOW,
   JOB_RESOLUTION_PIPELINE_ID,
@@ -66,12 +69,24 @@ describe('PH2-005 job resolution queue', () => {
     await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user')`, [userId, wallet])
 
     const owners = [...new Set(jobStages().map((stage) => stage.owner))]
+    const rolePrincipals: Record<string, { agentId: string; keyId: string }> = {}
     for (const owner of owners) {
+      const agentId = `runtime_${owner}_${runId.slice(0, 8)}`
+      const keyId = `key_${owner}_${runId.slice(0, 8)}`
+      rolePrincipals[owner] = { agentId, keyId }
       await query(
         `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
          VALUES ($1,$2,$3,'execute only the assigned stage','stub-model',false,'none',100000,2,'active')`,
-        [owner, userId, owner]
+        [agentId, userId, owner]
       )
+      await query(
+        `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix, scope)
+         VALUES ($1,$2,$3,$4,$5,'api')`,
+        [keyId, userId, `${owner} test key`, `hash_${owner}_${runId}`, `sk-test-${owner}`]
+      )
+      await bindTeamAgentRole({
+        teamAgentId: owner as any, ownerUserId: userId, runtimeAgentId: agentId, apiKeyId: keyId,
+      })
     }
 
     const llm = {
@@ -89,7 +104,8 @@ describe('PH2-005 job resolution queue', () => {
     assert.equal(persisted.length, 8, 'the next release task should be durably queued')
     for (const row of persisted.slice(0, 7)) {
       assert.equal(row.status, 'completed', `${row.stage_id} must complete through the runner`)
-      assert.ok(row.owner_agent_id, `${row.stage_id} must retain its claimed agent id`)
+      assert.equal(row.owner_agent_id, rolePrincipals[String(row.owner_team_agent_id)].agentId)
+      assert.equal(row.owner_team_agent_id, jobStages().find((stage) => stage.id === row.stage_id)?.owner)
       const artifacts = await query(
         `SELECT id, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
         [userId, row.id]
@@ -111,6 +127,7 @@ describe('PH2-005 job resolution queue', () => {
 
     await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM team_agent_bindings WHERE owner_user_id = $1`, [userId])
     await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
     await query(`DELETE FROM users WHERE id = $1`, [userId])
   })

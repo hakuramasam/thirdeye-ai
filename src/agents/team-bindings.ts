@@ -7,7 +7,7 @@
  *
  * This is an authorization foundation only. It does not expose an HTTP or MCP transport.
  */
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import organization from '../../team/organization.json' with { type: 'json' }
 import { one, query, tx } from '../db/index.js'
 
@@ -81,6 +81,9 @@ export async function initializeTeamAgentBindings(): Promise<void> {
        FOR EACH ROW EXECUTE FUNCTION team_agent_binding_events_append_only()`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS user_id text REFERENCES users(id) ON DELETE CASCADE`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS owner_team_agent_id text REFERENCES team_agent_roles(id)`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
@@ -210,6 +213,26 @@ export async function resolveTeamAgentBinding(apiKeyId: string): Promise<TeamAge
   ) as TeamAgentBinding | null
 }
 
+/** Resolve a canonical role for one owner account without accepting caller-supplied runtime ids. */
+export async function resolveTeamAgentBindingForRole(
+  teamAgentId: TeamAgentRoleId,
+  ownerUserId: string
+): Promise<TeamAgentBinding | null> {
+  return await one(
+    `SELECT r.id AS team_agent_id, r.role_key, r.display_name, r.mandate,
+            b.owner_user_id, b.runtime_agent_id, b.api_key_id, b.status,
+            r.independent_verification, r.dispatches
+       FROM team_agent_bindings b
+       JOIN team_agent_roles r ON r.id = b.team_agent_id
+       JOIN api_keys k ON k.id = b.api_key_id
+       JOIN agents a ON a.id = b.runtime_agent_id
+      WHERE b.team_agent_id = $1 AND b.owner_user_id = $2 AND b.status = 'active'
+        AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
+        AND a.user_id = $2 AND a.status = 'active'`,
+    [teamAgentId, ownerUserId]
+  ) as TeamAgentBinding | null
+}
+
 /** HERMES alone assigns a queued/blocked task to another already-bound team role. */
 export async function assignTaskToTeamRole(
   actorApiKeyId: string,
@@ -294,7 +317,9 @@ export async function readTeamTask(apiKeyId: string, taskId: string): Promise<an
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
     apiKeyId, taskId, action: 'task.read', outcome: task ? 'allowed' : 'denied',
   })
-  return task ?? null
+  if (!task) return null
+  const { lease_token: _leaseToken, ...safeTask } = task
+  return safeTask
 }
 
 /** A team credential can claim only tasks explicitly assigned to its canonical role. */
@@ -319,13 +344,13 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
               AND k.user_id = $2 AND k.scope = 'api' AND a.user_id = $2 AND a.status = 'active'
           )
         RETURNING *`,
-      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId, leaseToken]
+      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId, createHash('sha256').update(leaseToken).digest('hex')]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
       apiKeyId, taskId, action: 'task.claim', outcome: result.rows[0] ? 'allowed' : 'denied',
     }, q)
-    return result.rows[0] ?? null
+    return result.rows[0] ? { ...result.rows[0], lease_token: leaseToken } : null
   })
 }
 
@@ -361,11 +386,43 @@ export async function completeTeamTask(
         RETURNING *`,
       [taskId, binding.owner_user_id, binding.team_agent_id, JSON.stringify(resultValue ?? null),
         artifacts === undefined ? null : JSON.stringify(artifacts), binding.runtime_agent_id, apiKeyId,
-        claim.leaseToken, claim.claimGeneration]
+        createHash('sha256').update(claim.leaseToken).digest('hex'), claim.claimGeneration]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
       apiKeyId, taskId, action: 'task.complete', outcome: result.rows[0] ? 'allowed' : 'denied',
+    }, q)
+    return result.rows[0] ?? null
+  })
+}
+
+/** Fail only the current role-bound claim; an expired or superseded lease cannot rewrite it. */
+export async function failTeamTask(
+  apiKeyId: string,
+  taskId: string,
+  error: string,
+  claim: { leaseToken: string; claimGeneration: number }
+): Promise<any | null> {
+  const binding = await resolveTeamAgentBinding(apiKeyId)
+  if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Task failure requires the current claim lease token and generation.')
+  }
+  const leaseHash = createHash('sha256').update(claim.leaseToken).digest('hex')
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks SET status = 'failed', error = $4, attempt = attempt + 1,
+              updated_at = now(), lease_token = NULL, lease_expires_at = NULL
+        WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $5 AND status = 'in_progress'
+          AND lease_token = $6 AND claim_generation = $7 AND lease_expires_at > now()
+        RETURNING *`,
+      [taskId, binding.owner_user_id, binding.team_agent_id, String(error || 'no reason recorded'),
+        binding.runtime_agent_id, leaseHash, claim.claimGeneration]
+    )
+    await recordBindingEvent({
+      teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
+      apiKeyId, taskId, action: 'task.fail', outcome: result.rows[0] ? 'allowed' : 'denied',
     }, q)
     return result.rows[0] ?? null
   })
