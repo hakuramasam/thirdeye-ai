@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 const { migrate, query, one } = await import('../src/db/index.js')
 const {
   storeArtifact,
+  ARTIFACT_KINDS,
   readArtifact,
   readArtifactWindow,
   listArtifacts,
@@ -15,7 +16,7 @@ const {
   describeArtifact,
   MAX_ARTIFACT_CHARS,
 } = await import('../src/agents/artifacts.js')
-const { runAgent } = await import('../src/agents/runner.js')
+const { runAgent, classifyCallOutcome } = await import('../src/agents/runner.js')
 import type { AgentRow } from '../src/agents/runner.js'
 
 function scriptedLlm(script: Array<{ content?: string; tool_calls?: any[] }>) {
@@ -56,6 +57,64 @@ describe('PH2-003 addressable artifacts', () => {
     const ok = validateArtifact({ kind: 'Test_Report', content: 'all green', title: 'suite' }) as any
     assert.equal(ok.ok, true)
     assert.equal(ok.kind, 'test_report')
+  })
+
+  it('registers every artifact kind declared by the canonical pipelines', () => {
+    const declared = [
+      ['feature', 'release_readiness', 'release_plan'],
+      ['feature', 'accept', 'closure'],
+      ['incident', 'detect', 'incident_timeline'],
+      ['incident', 'contain', 'containment'],
+      ['incident', 'postmortem', 'postmortem'],
+    ] as const
+    for (const [pipeline, stage, kind] of declared) {
+      assert.ok(ARTIFACT_KINDS.includes(kind), `missing registry kind: ${kind}`)
+      assert.equal(kindForStage(pipeline, stage), kind)
+      assert.equal(validateArtifact({ kind, content: 'evidence' }).ok, true)
+    }
+  })
+
+  it('classifies repository 404 results as failed tool calls', () => {
+    assert.deepEqual(classifyCallOutcome(null, 'repo_read failed: GitHub 404: Not Found'), {
+      refused: false,
+      ok: false,
+    })
+  })
+
+  it('dispatches read_artifact and returns the owner-scoped artifact content to the model', async () => {
+    const artifact = await storeArtifact({
+      userId: user.id,
+      kind: 'diagnosis',
+      content: 'ROOT CAUSE: the handoff reader was never dispatched.',
+      correlationId: 'read_artifact_dispatch',
+      createdBy: 'QA',
+    })
+    const agent = (await one(
+      `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps)
+       VALUES ($1,$2,'HERMES','coordinate','stub-model',true,'none',100000,4) RETURNING *`,
+      [`tdt_read_${randomUUID().slice(0, 6)}`, user.id]
+    )) as AgentRow
+    const seen: any[] = []
+    let call = 0
+    const llm = {
+      call: async (params: any) => {
+        seen.push(params)
+        call++
+        if (call === 1) {
+          return {
+            content: '',
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            tool_calls: [toolCall('read_artifact', { id: artifact.id })],
+          }
+        }
+        return { content: 'Artifact reviewed.', prompt_tokens: 1, completion_tokens: 1 }
+      },
+    }
+    const result = await runAgent(agent, 'Read the QA artifact.', user, { llm })
+    assert.equal(result.status, 'success')
+    const toolMessage = seen[1].messages.find((message: any) => message.role === 'tool')
+    assert.match(toolMessage.content, /ROOT CAUSE: the handoff reader was never dispatched/)
   })
 
   it('stores content under an address and reads it back byte for byte', async () => {
