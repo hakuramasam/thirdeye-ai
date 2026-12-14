@@ -173,6 +173,70 @@ export function parseTransferLogs(
   return { ok: false, code: 'not_found', message: 'No matching deposit transfer found in transaction' }
 }
 
+
+export type DepositValuation =
+  | { ok: true; amount_usd_micros: number; base_usd: number; haircut_bps: number; bonus_bps: number }
+  | { ok: false; code: 'deposit_too_large' | 'zero_amount'; message: string }
+
+/**
+ * Turn a token amount plus a quoted price into the credit a deposit earns.
+ *
+ * Pure, and deliberately separate from the receipt lookup, because this is the function that
+ * decides how much money a deposit creates. The order matters and is the whole point:
+ *
+ *   1. apply the haircut to reach the valued amount,
+ *   2. compare that valued amount against the per-deposit cap and REFUSE if it is over,
+ *   3. only then add the bonus.
+ *
+ * The cap is therefore checked on value, never on value-plus-bonus, so the bonus cannot be used
+ * to walk past the limit. A deposit over the cap is refused rather than clamped: clamping would
+ * silently accept an amount the platform did not agree to, and leave the sender's excess tokens
+ * with us and no credit against them.
+ */
+export function valueDeposit(input: {
+  symbol: string
+  oracle: { haircutBps: number; bonusBps?: number; maxDepositUsd: number }
+  tokenAmount: number
+  priceUsd: number
+}): DepositValuation {
+  const { symbol, oracle, tokenAmount, priceUsd } = input
+  const haircutBps = Number(oracle.haircutBps ?? 0)
+  const bonusBps = Number(oracle.bonusBps ?? 0)
+  const haircut = 1 - haircutBps / 10_000
+  const netUsd = tokenAmount * priceUsd * haircut
+
+  if (!Number.isFinite(netUsd)) {
+    return { ok: false, code: 'zero_amount', message: 'Deposit value could not be computed.' }
+  }
+  // Compare in whole micro-dollars, the same unit the credit is issued in. Two inexact floats
+  // multiplied together can land a hair above the cap for a deposit that is exactly at it
+  // (312,500 THIRDEYE at $0.00008 evaluates to 25.000000000000004), and refusing a deposit that
+  // is precisely at the published limit is a bug the sender cannot see or fix.
+  const netMicros = Math.round(netUsd * 1_000_000)
+  const capMicros = Math.round(oracle.maxDepositUsd * 1_000_000)
+  if (netMicros > capMicros) {
+    return {
+      ok: false,
+      code: 'deposit_too_large',
+      message: `Deposit is worth about $${netUsd.toFixed(
+        2
+      )}, above the $${oracle.maxDepositUsd} cap for ${symbol}. Send a smaller amount.`,
+    }
+  }
+  if (netUsd < 0.01) {
+    return { ok: false, code: 'zero_amount', message: 'Deposit value is below $0.01 after conversion.' }
+  }
+
+  const creditedUsd = netUsd * (1 + bonusBps / 10_000)
+  return {
+    ok: true,
+    amount_usd_micros: Math.floor(creditedUsd * 1_000_000),
+    base_usd: netUsd,
+    haircut_bps: haircutBps,
+    bonus_bps: bonusBps,
+  }
+}
+
 export async function verifyDeposit({
   chain,
   txHash,
@@ -228,40 +292,24 @@ export async function verifyDeposit({
 
     const rawAmount = BigInt(parsed.raw_amount)
     const tokenAmount = Number(rawAmount) / 10 ** tokenConfig.decimals
-    const haircut = 1 - tokenConfig.oracle.haircutBps / 10_000
-    const bonusBps = Number(tokenConfig.oracle.bonusBps ?? 0)
-    const grossUsd = tokenAmount * quote.priceUsd
-    const netUsd = grossUsd * haircut
 
-    // The cap is applied to the valued amount, never to the bonus, so the perk cannot be
-    // used to walk past the per-deposit limit.
-    if (netUsd > tokenConfig.oracle.maxDepositUsd) {
-      return {
-        ok: false,
-        code: 'deposit_too_large',
-        message: `Deposit is worth about $${netUsd.toFixed(
-          2
-        )}, above the $${tokenConfig.oracle.maxDepositUsd} cap for ${tokenConfig.symbol}. Send a smaller amount.`,
-      }
-    }
-    if (netUsd < 0.01) {
-      return {
-        ok: false,
-        code: 'zero_amount',
-        message: 'Deposit value is below $0.01 after conversion.',
-      }
-    }
+    const valued = valueDeposit({
+      symbol: tokenConfig.symbol,
+      oracle: tokenConfig.oracle,
+      tokenAmount,
+      priceUsd: quote.priceUsd,
+    })
+    if (!valued.ok) return { ok: false, code: valued.code, message: valued.message }
 
-    const creditedUsd = netUsd * (1 + bonusBps / 10_000)
     return {
       ok: true,
       token: parsed.token,
-      amount_usd_micros: Math.floor(creditedUsd * 1_000_000),
+      amount_usd_micros: valued.amount_usd_micros,
       raw_amount: parsed.raw_amount,
       price_usd: quote.priceUsd,
-      haircut_bps: tokenConfig.oracle.haircutBps,
-      bonus_bps: bonusBps,
-      base_usd: netUsd,
+      haircut_bps: valued.haircut_bps,
+      bonus_bps: valued.bonus_bps,
+      base_usd: valued.base_usd,
     }
   } catch (err: any) {
     return {
