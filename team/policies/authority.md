@@ -56,3 +56,8 @@ change live. CI green plus a deploy SHA is the only proof, and that is recorded 
 
 Every delegated task records its grant decision. Until the audit log exists, the parent run's
 `tool_calls` row is the record; that gap is why autonomous merges stay off the table.
+
+
+## GitHub identity boundary
+
+Every agent uses its own GitHub App actor; human GitHub accounts and shared personal access tokens are not agent identities. The canonical least-privilege mapping is `team/github-identities.json`. QA and SENTINEL publish separate exact-SHA evidence checks using distinct Apps with repository read access and checks-write only. These checks are not approving reviews. No agent may approve, merge, administer Apps, change rulesets, or deploy production. A GitHub installation token is never sufficient authorization: repository writes also require a durable owner-bound in-progress task, an explicit task-scoped grant, and a final ownership/status recheck. App private keys and short-lived installation tokens remain server-side and outside model context.
