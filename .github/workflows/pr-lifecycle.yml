@@ -1,0 +1,60 @@
+name: PR lifecycle automation
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Optional PR number; leave blank to reconcile all open PRs"
+        required: false
+        type: string
+  schedule:
+    - cron: "*/10 * * * *"
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+  statuses: read
+  administration: read
+
+concurrency:
+  group: pr-lifecycle-${{ github.event.pull_request.number || inputs.pr_number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Always run trusted policy code from the default branch. Never check out PR code.
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Validate policy script syntax
+        run: node --check .github/scripts/pr-lifecycle.mjs
+      - name: Evaluate PR lifecycle gates
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number || '' }}
+          PR_QA_REVIEWER: ${{ vars.PR_QA_REVIEWER }}
+          PR_SENTINEL_REVIEWER: ${{ vars.PR_SENTINEL_REVIEWER }}
+          PR_ARCHITECT_REVIEWER: ${{ vars.PR_ARCHITECT_REVIEWER }}
+          PR_BLOCKCHAIN_REVIEWER: ${{ vars.PR_BLOCKCHAIN_REVIEWER }}
+          PR_REQUIRED_CHECKS: ${{ vars.PR_REQUIRED_CHECKS || 'verify' }}
+          PR_AUTOMERGE_DRY_RUN: "false"
+        run: node .github/scripts/pr-lifecycle.mjs
