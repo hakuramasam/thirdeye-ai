@@ -142,7 +142,6 @@ describe('canonical team-agent role bindings', () => {
       instruction: 'submit result',
     })
     await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa')
-    await claimTeamTask(principals.qa.keyId, task.id)
     const claim = await claimTeamTask(principals.qa.keyId, task.id)
     assert.ok(claim)
     assert.equal(await completeTeamTask(principals.sentinel.keyId, task.id, { verdict: 'pass' }, undefined, {

@@ -84,9 +84,6 @@ export async function initializeTeamAgentBindings(): Promise<void> {
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
-    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
-    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
-    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS idx_team_bindings_owner ON team_agent_bindings(owner_user_id, status)`,
     `CREATE INDEX IF NOT EXISTS idx_team_binding_events_task ON team_agent_binding_events(task_id, created_at)`,
   ]
