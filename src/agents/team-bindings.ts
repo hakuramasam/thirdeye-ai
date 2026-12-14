@@ -351,6 +351,91 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
   })
 }
 
+/** Extend only the exact, still-live claim. A stale worker cannot keep a superseded lease alive. */
+export async function renewTeamTaskLease(
+  apiKeyId: string,
+  taskId: string,
+  claim: { leaseToken: string; claimGeneration: number }
+): Promise<any | null> {
+  const binding = await resolveTeamAgentBinding(apiKeyId)
+  if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Lease renewal requires the current claim token and generation.')
+  }
+  const leaseHash = createHash('sha256').update(claim.leaseToken).digest('hex')
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks SET lease_expires_at = now() + interval '5 minutes', updated_at = now()
+        WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $4 AND status = 'in_progress'
+          AND lease_token = $5 AND claim_generation = $6 AND lease_expires_at > now()
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = $3 AND b.api_key_id = $7 AND b.status = 'active'
+              AND b.owner_user_id = $2 AND k.revoked_at IS NULL AND k.scope = 'api'
+              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+          )
+        RETURNING id, status, owner_agent_id, owner_team_agent_id, claim_generation, lease_expires_at`,
+      [taskId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id,
+        leaseHash, claim.claimGeneration, apiKeyId]
+    )
+    await recordBindingEvent({
+      teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
+      apiKeyId, taskId, action: 'task.lease.renew', outcome: result.rows[0] ? 'allowed' : 'denied',
+      metadata: { claim_generation: claim.claimGeneration },
+    }, q)
+    return result.rows[0] ?? null
+  })
+}
+
+/** HERMES may release an expired lease for retry; no active worker or stale generation is reset. */
+export async function recoverExpiredTeamTask(actorApiKeyId: string, taskId: string): Promise<any | null> {
+  const actor = await resolveTeamAgentBinding(actorApiKeyId)
+  if (!actor || actor.team_agent_id !== 'tdt_hermes' || !actor.dispatches) {
+    throw new TeamBindingError('dispatch_forbidden', 'Only the active HERMES binding may recover expired team-task leases.')
+  }
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks t
+          SET status = 'blocked', owner_agent_id = NULL,
+              lease_token = NULL, lease_expires_at = NULL,
+              attempt = attempt + 1, updated_at = now()
+        WHERE t.id = $1 AND t.user_id = $2 AND t.status = 'in_progress'
+          AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at <= now()
+          AND t.owner_team_agent_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings h
+            JOIN api_keys hk ON hk.id = h.api_key_id
+            JOIN agents ha ON ha.id = h.runtime_agent_id
+            WHERE h.team_agent_id = 'tdt_hermes' AND h.owner_user_id = $2
+              AND h.api_key_id = $3 AND h.status = 'active'
+              AND hk.revoked_at IS NULL AND hk.scope = 'api' AND hk.user_id = $2
+              AND ha.user_id = $2 AND ha.status = 'active'
+          )
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = t.owner_team_agent_id AND b.owner_user_id = $2
+              AND b.status = 'active' AND k.revoked_at IS NULL AND k.scope = 'api'
+              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+          )
+        RETURNING t.*`,
+      [taskId, actor.owner_user_id, actorApiKeyId]
+    )
+    await recordBindingEvent({
+      teamAgentId: result.rows[0]?.owner_team_agent_id ?? 'tdt_hermes',
+      actorTeamAgentId: 'tdt_hermes', ownerUserId: actor.owner_user_id,
+      apiKeyId: actorApiKeyId, taskId, action: 'task.lease.recover',
+      outcome: result.rows[0] ? 'allowed' : 'denied',
+      metadata: result.rows[0] ? { claim_generation: result.rows[0].claim_generation } : {},
+    }, q)
+    return result.rows[0] ?? null
+  })
+}
+
 /** Complete only a task claimed by this exact role/runtime principal in the same owner account. */
 export async function completeTeamTask(
   apiKeyId: string,
