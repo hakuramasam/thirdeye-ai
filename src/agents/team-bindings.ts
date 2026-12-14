@@ -511,11 +511,26 @@ export async function failTeamTask(
 }
 
 /** Read an artifact only when it belongs to a task assigned to and claimed by this team role. */
-export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string): Promise<any | null> {
+export async function readTeamTaskArtifact(
+  apiKeyId: string,
+  artifactId: string,
+  consumerTaskId?: string | null
+): Promise<any | null> {
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
   const artifact = await one(
-    `SELECT ar.* FROM agent_artifacts ar
+    `WITH RECURSIVE consumer AS (
+       SELECT id, parent_task_id, artifacts FROM agent_tasks
+        WHERE id = $6 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $5 AND status = 'in_progress'
+     ), ancestors AS (
+       SELECT id, parent_task_id FROM consumer
+       UNION ALL
+       SELECT parent.id, parent.parent_task_id
+         FROM agent_tasks parent JOIN ancestors child ON parent.id = child.parent_task_id
+        WHERE parent.user_id = $2
+     )
+     SELECT ar.* FROM agent_artifacts ar
        JOIN agent_tasks producer ON producer.id = ar.task_id
        JOIN team_agent_bindings b ON b.team_agent_id = $3
        JOIN api_keys k ON k.id = b.api_key_id
@@ -528,25 +543,25 @@ export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string)
         AND a.user_id = $2 AND a.status = 'active'
         AND (
           (producer.owner_team_agent_id = $3 AND producer.owner_agent_id = $5)
-          OR EXISTS (
-            SELECT 1 FROM agent_tasks consumer
-             WHERE consumer.parent_task_id = producer.id
-               AND consumer.user_id = $2
-               AND consumer.owner_team_agent_id = $3
-               AND consumer.owner_agent_id = $5
-               AND consumer.status = 'in_progress'
+          OR (
+            producer.id IN (SELECT id FROM ancestors)
+            AND EXISTS (
+              SELECT 1 FROM consumer c
+               WHERE ar.id IN (SELECT jsonb_array_elements_text(COALESCE(c.artifacts, '[]'::jsonb)))
+            )
           )
         )`,
-    [artifactId, binding.owner_user_id, binding.team_agent_id, apiKeyId, binding.runtime_agent_id]
+    [artifactId, binding.owner_user_id, binding.team_agent_id, apiKeyId, binding.runtime_agent_id, consumerTaskId ?? null]
   )
   await recordBindingEvent({
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
     apiKeyId, action: 'artifact.read', outcome: artifact ? 'allowed' : 'denied',
-    metadata: { artifact_id: artifactId },
+    metadata: { artifact_id: artifactId, consumer_task_id: consumerTaskId ?? null },
   })
   return artifact ?? null
 }
 
+/** Owner revocation is explicit; it does not silently transfer the role to another key. */
 /** Owner revocation is explicit; it does not silently transfer the role to another key. */
 /** Owner revocation is explicit; it does not silently transfer the role to another key. */
 export async function revokeTeamAgentRoleBinding(teamAgentId: TeamAgentRoleId, ownerUserId: string): Promise<boolean> {
