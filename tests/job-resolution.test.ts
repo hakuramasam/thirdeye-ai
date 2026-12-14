@@ -128,6 +128,7 @@ describe('PH2-005 job resolution queue', () => {
     await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
     await query(`DELETE FROM team_agent_bindings WHERE owner_user_id = $1`, [userId])
+    await query(`DELETE FROM api_keys WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
     await query(`DELETE FROM users WHERE id = $1`, [userId])
   })
@@ -203,7 +204,7 @@ describe('PH2-005 job resolution queue', () => {
     const walked: string[] = [ids[0]]
     for (let cursor = nextStageId(ids[0]); cursor; cursor = nextStageId(cursor)) walked.push(cursor)
     assert.deepEqual(walked, ids)
-    assert.equal(advanceJob.length, 3, 'advanceJob accepts (taskId, output, ownerAgentId): ownership is explicit and no target-stage argument exists')
+    assert.equal(advanceJob.length, 4, 'advanceJob accepts (taskId, output, ownerAgentId, claim): ownership and claim fencing are explicit; no target-stage argument exists')
 
     assert.throws(
       () => nextStageId('not_a_stage'),
