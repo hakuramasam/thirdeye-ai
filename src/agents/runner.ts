@@ -118,6 +118,8 @@ export type RunnerDeps = {
   progress?: RunProgress
   /** Authenticated role key for task-scoped artifact handoffs; never populated from model input. */
   teamApiKeyId?: string
+  /** Prevents a durable role-bound stage from escaping into untracked ad-hoc delegation. */
+  disableDelegation?: boolean
   /** Called at safe runner boundaries to renew a durable task lease. */
   onHeartbeat?: () => Promise<void>
   /** Checked at safe boundaries after cancellation or lease loss. */
@@ -477,7 +479,7 @@ async function runAgentInner(
   const tools = [...(mcpTools?.tools ?? [])]
   // Every agent may read an artifact handed to it, including one delegated to by an orchestrator.
   tools.push(READ_ARTIFACT_TOOL)
-  if ((agent as any).can_delegate) tools.push(DELEGATE_TOOL)
+  if ((agent as any).can_delegate && !deps.disableDelegation) tools.push(DELEGATE_TOOL)
   if (agent.x402_enabled) tools.push(HTTP_FETCH_TOOL)
   // Write is granted per run, not per agent row: an orchestrator may hand one task write
   // authority and withhold it from the next, so the grant travels with the run.
