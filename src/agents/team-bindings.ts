@@ -7,7 +7,7 @@
  *
  * This is an authorization foundation only. It does not expose an HTTP or MCP transport.
  */
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import organization from '../../team/organization.json' with { type: 'json' }
 import { one, query, tx } from '../db/index.js'
 
@@ -81,6 +81,9 @@ export async function initializeTeamAgentBindings(): Promise<void> {
        FOR EACH ROW EXECUTE FUNCTION team_agent_binding_events_append_only()`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS user_id text REFERENCES users(id) ON DELETE CASCADE`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS owner_team_agent_id text REFERENCES team_agent_roles(id)`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS idx_team_bindings_owner ON team_agent_bindings(owner_user_id, status)`,
     `CREATE INDEX IF NOT EXISTS idx_team_binding_events_task ON team_agent_binding_events(task_id, created_at)`,
   ]
@@ -299,8 +302,11 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
   return await tx(async (q) => {
+    const leaseToken = randomBytes(32).toString('hex')
     const result = await q(
       `UPDATE agent_tasks SET status = 'in_progress', owner_agent_id = $3,
+              lease_token = $6, lease_expires_at = now() + interval '5 minutes',
+              claim_generation = claim_generation + 1,
               started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $4
           AND (owner_agent_id IS NULL OR owner_agent_id = $3) AND status IN ('queued','blocked')
@@ -313,7 +319,7 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
               AND k.user_id = $2 AND k.scope = 'api' AND a.user_id = $2 AND a.status = 'active'
           )
         RETURNING *`,
-      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId]
+      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId, leaseToken]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
@@ -328,16 +334,22 @@ export async function completeTeamTask(
   apiKeyId: string,
   taskId: string,
   resultValue: unknown,
-  artifacts?: unknown[]
+  artifacts?: unknown[],
+  claim?: { leaseToken: string; claimGeneration: number }
 ): Promise<any | null> {
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Task completion requires the current claim lease token and generation.')
+  }
   return await tx(async (q) => {
     const result = await q(
       `UPDATE agent_tasks SET status = 'completed', result = $4::jsonb,
-              artifacts = COALESCE($5::jsonb, artifacts), completed_at = now(), updated_at = now()
+              artifacts = COALESCE($5::jsonb, artifacts), completed_at = now(), updated_at = now(),
+              lease_token = NULL, lease_expires_at = NULL
         WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
           AND owner_agent_id = $6 AND status = 'in_progress'
+          AND lease_token = $8 AND claim_generation = $9 AND lease_expires_at > now()
           AND EXISTS (
             SELECT 1 FROM team_agent_bindings b
             JOIN api_keys k ON k.id = b.api_key_id
@@ -348,7 +360,8 @@ export async function completeTeamTask(
           )
         RETURNING *`,
       [taskId, binding.owner_user_id, binding.team_agent_id, JSON.stringify(resultValue ?? null),
-        artifacts === undefined ? null : JSON.stringify(artifacts), binding.runtime_agent_id, apiKeyId]
+        artifacts === undefined ? null : JSON.stringify(artifacts), binding.runtime_agent_id, apiKeyId,
+        claim.leaseToken, claim.claimGeneration]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
