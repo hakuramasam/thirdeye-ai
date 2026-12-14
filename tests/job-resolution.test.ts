@@ -114,12 +114,31 @@ describe('PH2-005 job resolution queue', () => {
         return { content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }
       },
     }
+    let cancelRequested = false
+    const cancelledRun = await dispatchJob(
+      { correlationId, title: 'integration lifecycle smoke test' },
+      user,
+      {
+        llm: { call: async () => {
+          cancelRequested = true
+          return { content: 'cancel after this model response', prompt_tokens: 1, completion_tokens: 1 }
+        } },
+        shouldStop: () => cancelRequested,
+      }
+    )
+    assert.equal(cancelledRun.completed, false, 'a cancelled stage must not be reported complete')
+    assert.equal(cancelledRun.rows[0].status, 'in_progress', 'cancellation must leave the lease fenced for expiry recovery')
+    const cancelledGeneration = Number(cancelledRun.rows[0].claim_generation)
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [cancelledRun.rows[0].id])
+
     const result = await dispatchJob(
       { correlationId, title: 'integration lifecycle smoke test' },
       user,
       { llm, allowWrite: false }
     )
 
+    assert.ok(Number((await readJob(correlationId))[0].claim_generation) > cancelledGeneration,
+      'a restarted dispatcher must recover the expired lease with a new claim generation')
     assert.ok(artifactReads >= 1, 'downstream specialists must invoke read_artifact on predecessor evidence')
     assert.equal(result.completed, false, 'production release must remain owner-gated')
     assert.deepEqual(result.stages, jobStageIds().slice(0, 8), 'runner should execute through release readiness and expose the queued release gate')
