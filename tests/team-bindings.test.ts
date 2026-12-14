@@ -200,11 +200,11 @@ describe('canonical team-agent role bindings', () => {
     const consumer = await createTask({
       correlationId: producer.correlation_id, pipelineId: 'job-resolution',
       stageId: 'challenge', title: 'consumer task', instruction: 'review upstream evidence',
-      parentTaskId: producer.id,
+      parentTaskId: producer.id, artifacts: [artifact.id],
     })
     await assignTaskToTeamRole(principals.hermes.keyId, consumer.id, 'tdt_sentinel')
     await claimTeamTask(principals.sentinel.keyId, consumer.id)
-    assert.equal((await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id))?.id, artifact.id)
+    assert.equal((await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id, consumer.id))?.id, artifact.id)
     assert.equal(await readTeamTaskArtifact(principals.hermes.keyId, artifact.id), null)
   })
 
