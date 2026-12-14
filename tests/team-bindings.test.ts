@@ -17,6 +17,8 @@ const {
   resolveTeamAgentBinding,
   assignTaskToTeamRole,
   claimTeamTask,
+  renewTeamTaskLease,
+  recoverExpiredTeamTask,
   readTeamTask,
   completeTeamTask,
   readTeamTaskArtifact,
@@ -135,6 +137,72 @@ describe('canonical team-agent role bindings', () => {
     })
     assert.equal((await readTeamTaskArtifact(principals.qa.keyId, artifact.id))?.id, artifact.id)
     assert.equal(await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id), null)
+  })
+
+  it('renews only the current unexpired lease and refuses stale generations', async () => {
+    const task = await createTask({
+      correlationId: `corr_renew_${suffix}`, title: 'renew lease',
+      instruction: 'renew a current claim lease without changing its generation',
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa')
+    const claim = await claimTeamTask(activeQaKeyId || principals.qa.keyId, task.id)
+    assert.ok(claim)
+    const renewed = await renewTeamTaskLease(activeQaKeyId || principals.qa.keyId, task.id, {
+      leaseToken: claim.lease_token, claimGeneration: claim.claim_generation,
+    })
+    assert.ok(renewed)
+    assert.equal(renewed.claim_generation, claim.claim_generation)
+    assert.ok(new Date(renewed.lease_expires_at).getTime() > new Date(claim.lease_expires_at).getTime())
+    assert.equal(await renewTeamTaskLease(activeQaKeyId || principals.qa.keyId, task.id, {
+      leaseToken: 'stale-token', claimGeneration: claim.claim_generation,
+    }), null)
+  })
+
+  it('recovers only expired claims through HERMES and increments the next claim generation', async () => {
+    const task = await createTask({
+      correlationId: `corr_recover_${suffix}`, title: 'recover expired lease',
+      instruction: 'recover only after the prior lease has expired',
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, task.id, 'tdt_qa')
+    const first = await claimTeamTask(activeQaKeyId || principals.qa.keyId, task.id)
+    assert.ok(first)
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [task.id])
+    assert.equal(await recoverExpiredTeamTask(principals.sentinel.keyId, task.id), null)
+    const recovered = await recoverExpiredTeamTask(principals.hermes.keyId, task.id)
+    assert.equal(recovered?.status, 'blocked')
+    assert.equal(recovered?.owner_agent_id, null)
+    assert.equal(recovered?.owner_team_agent_id, 'tdt_qa')
+    const second = await claimTeamTask(activeQaKeyId || principals.qa.keyId, task.id)
+    assert.ok(second)
+    assert.equal(second.claim_generation, first.claim_generation + 1)
+    assert.equal(await completeTeamTask(activeQaKeyId || principals.qa.keyId, task.id, { stale: true }, undefined, {
+      leaseToken: first.lease_token, claimGeneration: first.claim_generation,
+    }), null)
+  })
+
+  it('allows the next assigned stage to read only its direct predecessor artifact', async () => {
+    const producer = await createTask({
+      correlationId: `corr_handoff_${suffix}`, title: 'producer task',
+      instruction: 'produce an artifact for the next stage',
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, producer.id, 'tdt_qa')
+    const producerClaim = await claimTeamTask(activeQaKeyId || principals.qa.keyId, producer.id)
+    assert.ok(producerClaim)
+    const artifact = await storeArtifact({
+      userId: ownerId, taskId: producer.id, correlationId: producer.correlation_id,
+      kind: 'test_report', content: 'QA report consumed by SENTINEL',
+    })
+    await query(`UPDATE agent_tasks SET artifacts = $2::jsonb, status = 'completed', lease_token = NULL, lease_expires_at = NULL WHERE id = $1`,
+      [producer.id, JSON.stringify([artifact.id])])
+    const consumer = await createTask({
+      correlationId: producer.correlation_id, pipelineId: 'job-resolution',
+      stageId: 'challenge', title: 'consumer task', instruction: 'review upstream evidence',
+      parentTaskId: producer.id,
+    })
+    await assignTaskToTeamRole(principals.hermes.keyId, consumer.id, 'tdt_sentinel')
+    await claimTeamTask(principals.sentinel.keyId, consumer.id)
+    assert.equal((await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id))?.id, artifact.id)
+    assert.equal(await readTeamTaskArtifact(principals.qa.keyId, artifact.id), null)
   })
 
   it('requires the bound owner role to complete its claimed task', async () => {
