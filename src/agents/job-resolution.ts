@@ -371,11 +371,30 @@ export async function advanceJob(
     if (!following) return { completed, stage, next: null }
 
     const nextTaskId = jobTaskId(row.correlation_id, following.id)
+    const consumedKinds = following.consumes ?? []
+    const priorStageIds = STAGES.slice(0, stageIndex(following.id)).map((candidate) => candidate.id)
+    const consumed = consumedKinds.length > 0 && row.user_id
+      ? await q(
+          `SELECT DISTINCT ON (producer.stage_id, ar.kind) ar.id, ar.kind, producer.stage_id
+             FROM agent_artifacts ar
+             JOIN agent_tasks producer ON producer.id = ar.task_id
+            WHERE producer.user_id = $1 AND producer.correlation_id = $2
+              AND producer.pipeline_id = $3 AND producer.status = 'completed'
+              AND producer.stage_id = ANY($4::text[]) AND ar.kind = ANY($5::text[])
+            ORDER BY producer.stage_id, ar.kind, ar.version DESC`,
+          [row.user_id, row.correlation_id, JOB_RESOLUTION_PIPELINE_ID, priorStageIds, consumedKinds]
+        )
+      : { rows: [] }
+    const consumedArtifacts = consumed.rows as Array<{ id: string; kind: string; stage_id: string }>
+    const consumedRefs = JSON.stringify(consumedArtifacts.map((artifact) => artifact.id))
+    const consumedInstruction = consumedArtifacts.length
+      ? ` Upstream artifacts: ${consumedArtifacts.map((artifact) => `${artifact.kind}=${artifact.id}`).join('; ')}. Read each required input with the read_artifact tool before doing this stage's work.`
+      : ''
     const inserted = await q(
       `INSERT INTO agent_tasks
          (id, correlation_id, pipeline_id, stage_id, title, instruction,
           status, priority, parent_task_id, attempt, artifacts)
-       VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,'[]'::jsonb)
+       VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,1,$9::jsonb)
        RETURNING *`,
       [
         nextTaskId,
@@ -383,10 +402,10 @@ export async function advanceJob(
         JOB_RESOLUTION_PIPELINE_ID,
         following.id,
         `${following.title} (${following.id})`,
-        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }) +
-          (artifactId ? ` Upstream artifact address: ${artifactId}. Read this predecessor evidence with the read_artifact tool before doing this stage's work.` : ''),
+        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }) + consumedInstruction,
         row.priority,
         row.id,
+        consumedRefs,
       ]
     )
     return { completed, stage, next: { task: inserted.rows[0] as AgentTaskRow, stage: following } }
