@@ -516,16 +516,28 @@ export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
   const artifact = await one(
     `SELECT ar.* FROM agent_artifacts ar
-       JOIN agent_tasks t ON t.id = ar.task_id
-       JOIN team_agent_bindings b ON b.team_agent_id = t.owner_team_agent_id
+       JOIN agent_tasks producer ON producer.id = ar.task_id
+       JOIN team_agent_bindings b ON b.team_agent_id = $3
        JOIN api_keys k ON k.id = b.api_key_id
        JOIN agents a ON a.id = b.runtime_agent_id
-      WHERE ar.id = $1 AND ar.user_id = $2 AND t.user_id = $2
-        AND t.owner_team_agent_id = $3 AND t.owner_agent_id = $4
-        AND b.owner_user_id = $2 AND b.api_key_id = $5 AND b.status = 'active'
+      WHERE ar.id = $1 AND ar.user_id = $2 AND producer.user_id = $2
+        AND producer.status = 'completed'
+        AND ar.id IN (SELECT jsonb_array_elements_text(COALESCE(producer.artifacts, '[]'::jsonb)))
+        AND b.owner_user_id = $2 AND b.api_key_id = $4 AND b.status = 'active'
         AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
-        AND a.user_id = $2 AND a.status = 'active'`,
-    [artifactId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id, apiKeyId]
+        AND a.user_id = $2 AND a.status = 'active'
+        AND (
+          (producer.owner_team_agent_id = $3 AND producer.owner_agent_id = $5)
+          OR EXISTS (
+            SELECT 1 FROM agent_tasks consumer
+             WHERE consumer.parent_task_id = producer.id
+               AND consumer.user_id = $2
+               AND consumer.owner_team_agent_id = $3
+               AND consumer.owner_agent_id = $5
+               AND consumer.status = 'in_progress'
+          )
+        )`,
+    [artifactId, binding.owner_user_id, binding.team_agent_id, apiKeyId, binding.runtime_agent_id]
   )
   await recordBindingEvent({
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
@@ -535,6 +547,7 @@ export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string)
   return artifact ?? null
 }
 
+/** Owner revocation is explicit; it does not silently transfer the role to another key. */
 /** Owner revocation is explicit; it does not silently transfer the role to another key. */
 export async function revokeTeamAgentRoleBinding(teamAgentId: TeamAgentRoleId, ownerUserId: string): Promise<boolean> {
   return await tx(async (q) => {
