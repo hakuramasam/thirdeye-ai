@@ -119,6 +119,7 @@ describe('PH2-005 job resolution queue', () => {
         return { content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }
       },
     }
+    let cancelRequested = false
     const cancelledRun = await dispatchJob(
       { correlationId, title: 'integration lifecycle smoke test' },
       user,
