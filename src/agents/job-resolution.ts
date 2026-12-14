@@ -502,6 +502,7 @@ export async function dispatchJob(
       result = await runAgent(agent, claimed.instruction, user, {
         ...deps,
         allowWrite: false,
+        disableDelegation: true,
         teamApiKeyId: roleBinding.api_key_id,
         onHeartbeat: heartbeat,
         shouldStop: () => leaseLost,
