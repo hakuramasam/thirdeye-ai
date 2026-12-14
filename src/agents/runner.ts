@@ -45,6 +45,7 @@ import { assertPublicUrl } from '../lib/ssrf.js'
 import { verifyPayment, txHashFrom } from '../lib/partnerVerify.js'
 import type { ModelRow } from '../lib/pricing.js'
 import type { UserRow } from '../lib/types.js'
+import { readTeamTaskArtifact } from './team-bindings.js'
 
 export type AgentRow = {
   id: string
@@ -115,6 +116,12 @@ export type RunnerDeps = {
    * actually did. Set by the caller of `runAgent`, never by a feature.
    */
   progress?: RunProgress
+  /** Authenticated role key for task-scoped artifact handoffs; never populated from model input. */
+  teamApiKeyId?: string
+  /** Called at safe runner boundaries to renew a durable task lease. */
+  onHeartbeat?: () => Promise<void>
+  /** Checked at safe boundaries after cancellation or lease loss. */
+  shouldStop?: () => boolean
 }
 
 /** Live per-run counters, shared between the body and the crash path. */
@@ -504,6 +511,8 @@ async function runAgentInner(
     const retryDeadline = Math.min(startedAt + retryWaitMs, lastUsefulMoment)
 
     for (let step = 0; step < maxSteps; step++) {
+      await deps.onHeartbeat?.()
+      if (deps.shouldStop?.()) return await finish('error', null, toolCalls, spend, 'task_lease_lost: execution authority was revoked')
       // A free-tier meter can refuse a step that would have succeeded seconds later, and a
       // scheduled run has nobody to retry it. Wait out only what the provider told us to.
       // The call itself is bounded too, because a deadline that only limits sleeps still lets a
@@ -519,6 +528,8 @@ async function runAgentInner(
         () => llm!.call(useTools ? { messages, tools } : { messages }, { timeoutMs: callMs }),
         { totalWaitMs: retryWaitMs, deadlineMs: retryDeadline }
       )
+      await deps.onHeartbeat?.()
+      if (deps.shouldStop?.()) return await finish('error', null, toolCalls, spend, 'task_lease_lost: execution authority was revoked')
       const cost =
         modelRow != null
           ? computeCostMicros(modelRow, res.prompt_tokens, res.completion_tokens, env.platformMarginPct, byok)
@@ -557,13 +568,33 @@ async function runAgentInner(
           tool_calls: res.tool_calls,
         })
         for (const tc of res.tool_calls) {
+          await deps.onHeartbeat?.()
+          if (deps.shouldStop?.()) return await finish('error', null, toolCalls, spend, 'task_lease_lost: execution authority was revoked')
           let result = 'Tool unavailable'
           // Set when a tool was refused rather than unknown: that is an authorization decision and
           // belongs in the audit trail as `tool.denied`, not as a broken call.
           let denied: string | null = null
           try {
             const args = JSON.parse(tc.function.arguments || '{}')
-            if (tc.function.name === 'repo_write' && canWrite) {
+            if (tc.function.name === 'read_artifact') {
+              const id = String(args.id ?? '')
+              const offset = Math.max(0, Number(args.offset ?? 0) || 0)
+              const limit = Math.min(Math.max(1, Number(args.limit ?? MAX_ARTIFACT_READ_CHARS) || MAX_ARTIFACT_READ_CHARS), MAX_ARTIFACT_READ_CHARS)
+              if (deps.teamApiKeyId) {
+                const row = await readTeamTaskArtifact(deps.teamApiKeyId, id)
+                if (!row) {
+                  denied = 'artifact is not attached to this role task or its direct predecessor'
+                  result = 'Artifact unavailable: this role is not authorized to read it.'
+                } else {
+                  const content = String(row.content ?? '').slice(offset, offset + limit)
+                  const next = offset + content.length
+                  result = JSON.stringify({ id: row.id, kind: row.kind, title: row.title, version: row.version, content, truncated: next < String(row.content ?? '').length, next_offset: next < String(row.content ?? '').length ? next : null })
+                }
+              } else {
+                const read = await readArtifactWindow(user.id, id, { offset, limit })
+                result = read.ok ? JSON.stringify({ id: read.artifact.id, kind: read.artifact.kind, title: read.artifact.title, version: read.artifact.version, content: read.content, truncated: read.truncated, next_offset: read.next_offset }) : JSON.stringify(read)
+              }
+            } else if (tc.function.name === 'repo_write' && canWrite) {
               result = await runRepoWrite(args)
             } else if (tc.function.name === 'repo_read' && hasRepoAccess((agent as any).repo_access)) {
               result = await runRepoTool(args)
@@ -793,6 +824,8 @@ async function runAgentInner(
           } catch (e: any) {
             result = `Tool error: ${String(e?.message || e).slice(0, 300)}`
           }
+          await deps.onHeartbeat?.()
+          if (deps.shouldStop?.()) return await finish('error', null, toolCalls, spend, 'task_lease_lost: execution authority was revoked')
           toolCalls++
           progress.toolCalls = toolCalls
           // One verdict per call, used by both the run history and the audit trail. It is stated
