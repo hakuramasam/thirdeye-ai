@@ -481,8 +481,10 @@ export async function dispatchJob(
     if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} was not claimable by its bound role`)
 
     let leaseLost = false
+    let cancelled = false
     let renewalPromise: Promise<void> | null = null
     const heartbeat = (): Promise<void> => {
+      if (deps.shouldStop?.()) { cancelled = true; return Promise.resolve() }
       if (leaseLost) return Promise.reject(new StageOrderError('claim_lost', 'task ' + claimed.id + ' no longer has execution authority'))
       if (!renewalPromise) {
         renewalPromise = (async () => {
@@ -506,7 +508,7 @@ export async function dispatchJob(
         disableDelegation: true,
         teamApiKeyId: roleBinding.api_key_id,
         onHeartbeat: heartbeat,
-        shouldStop: () => leaseLost,
+        shouldStop: () => leaseLost || cancelled || Boolean(deps.shouldStop?.()),
         correlationId: input.correlationId,
         taskId: claimed.id,
         pipelineId: JOB_RESOLUTION_PIPELINE_ID,
@@ -517,6 +519,10 @@ export async function dispatchJob(
     }
 
     if (result.status !== 'success') {
+      if (cancelled || deps.shouldStop?.()) {
+        rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
+        return { correlationId: input.correlationId, stages, rows, completed: false }
+      }
       const failed = await failTeamTask(roleBinding.api_key_id, claimed.id, result.error ?? 'agent run failed', {
         leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation,
       })
