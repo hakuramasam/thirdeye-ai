@@ -1,0 +1,28 @@
+{
+  "$schema": "https://cdn.scalar.com/schema/scalar-config-next.json",
+  "scalar": "2.0.0",
+  "info": {
+    "title": "ThirdeyeAI"
+  },
+  "siteConfig": {},
+  "navigation": {
+    "routes": {
+      "/": {
+        "type": "group",
+        "title": "Documentation",
+        "children": {
+          "/": {
+            "type": "page",
+            "title": "Get started",
+            "filepath": "docs/get-started.md"
+          },
+          "/api": {
+            "type": "openapi",
+            "title": "Public Inference API",
+            "url": "./openapi/public/openapi.yaml"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,86 @@
+name: API governance
+# Public contract validation, no-publish policy, compatibility and SDK smoke checks.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'openapi/**'
+      - '.spectral.yaml'
+      - '.github/workflows/api-governance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'openapi/**'
+      - '.spectral.yaml'
+      - '.github/workflows/api-governance.yml'
+permissions:
+  contents: read
+jobs:
+  validate-openapi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Validate public contract
+        run: npx --yes @scalar/cli document validate openapi/public/openapi.yaml
+      - name: Lint public contract
+        run: npx --yes @scalar/cli document lint openapi/public/openapi.yaml --rule .spectral.yaml
+      - name: Validate internal contract boundary
+        run: npx --yes @scalar/cli document validate openapi/internal/openapi.yaml
+      - name: Lint internal contract
+        run: npx --yes @scalar/cli document lint openapi/internal/openapi.yaml --rule .spectral.yaml
+      - name: Fetch base branch for compatibility comparison
+        if: github.event_name == 'pull_request'
+        run: git fetch --depth=1 origin "${{ github.base_ref }}"
+      - name: Detect existing public API baseline
+        id: public-api-baseline
+        if: github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e "origin/${{ github.base_ref }}:openapi/public/openapi.yaml" 2>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::This PR introduces the first public API contract; semantic comparison starts after the baseline is merged."
+          fi
+      - name: Detect public API breaking changes
+        if: github.event_name == 'pull_request' && steps.public-api-baseline.outputs.exists == 'true'
+        uses: oasdiff/oasdiff-action/breaking@6147a58e5d1249a12f42fc864ab791d571a30015
+        with:
+          base: 'origin/${{ github.base_ref }}:openapi/public/openapi.yaml'
+          revision: 'HEAD:openapi/public/openapi.yaml'
+          fail-on: WARN
+          review: false
+      - name: Verify no hosted publishing configuration is enabled
+        run: |
+          if grep -RniE 'scalar (registry|project) publish|document share' .github/workflows --exclude='api-governance.yml'; then
+            echo "::error::Hosted Scalar publishing must remain disabled in this workflow."
+            exit 1
+          fi
+
+  sdk-generation-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate generator support
+        run: |
+          docker run --rm -v "$PWD:/local:ro" openapitools/openapi-generator-cli:v7.28.0 validate -i /local/openapi/public/openapi.yaml
+      - name: Generate TypeScript client without publishing
+        run: |
+          docker run --rm -v "$PWD:/local:ro" -v "$RUNNER_TEMP:/out" openapitools/openapi-generator-cli:v7.28.0 generate \
+            -i /local/openapi/public/openapi.yaml -g typescript-fetch \
+            -o /out/thirdeyeai-typescript-sdk \
+            --additional-properties=npmName=@thirdeyeai/sdk,supportsES6=true
+          test -f "$RUNNER_TEMP/thirdeyeai-typescript-sdk/package.json"
+      - name: Generate Python client without publishing
+        run: |
+          docker run --rm -v "$PWD:/local:ro" -v "$RUNNER_TEMP:/out" openapitools/openapi-generator-cli:v7.28.0 generate \
+            -i /local/openapi/public/openapi.yaml -g python \
+            -o /out/thirdeyeai-python-sdk \
+            --additional-properties=packageName=thirdeyeai_client
+          test -d "$RUNNER_TEMP/thirdeyeai-python-sdk"
