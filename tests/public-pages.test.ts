@@ -82,6 +82,13 @@ test('the whitepaper cites the onchain record rather than asserting a sale', asy
   }
 })
 
+test('the public changelog retains recent fixes and the Nov 9–11 history', () => {
+  for (const sha of ['d467dd3', '1d0bad9', '080777f', 'd5fb69a', '0dba6c6']) {
+    assert.ok(CHANGELOG.some((entry) => entry.sha === sha), `changelog must retain ${sha}`)
+  }
+  assert.ok(CHANGELOG.length >= 38, 'the public changelog must retain the full recent and historical window')
+})
+
 test('the docs name the real endpoints rather than a generic promise', async () => {
   await migrate()
   const body = await (await app().request('/docs/api')).text()
@@ -89,6 +96,34 @@ test('the docs name the real endpoints rather than a generic promise', async () 
     assert.ok(body.includes(endpoint), `docs should document ${endpoint}`)
   }
   assert.ok(body.includes('x-thirdeye-cost-usd'), 'docs should name the billing header')
+})
+
+test('the API guide documents the gateway authentication requirement', async () => {
+  await migrate()
+  const body = await (await app().request('/docs/api')).text()
+  assert.match(body, /inference endpoints.*require a bearer API key.*Authorization.*header/i)
+  assert.match(body, /Enabled model catalogue and per-model pricing\. Requires an API key\./)
+  assert.doesNotMatch(body, /the only endpoint that needs no key/i)
+  const { registerV1Routes } = await import('../src/routes/v1.js')
+  const gatewayApp = new Hono()
+  registerV1Routes(gatewayApp as any)
+  const gateway = await gatewayApp.request('/api/v1/models')
+  assert.equal(gateway.status, 401, 'the real model gateway rejects an unauthenticated request')
+})
+
+test('the platform page does not promise provider pooling or automatic failover', async () => {
+  await migrate()
+  const body = await (await app().request('/platform')).text()
+  assert.match(body, /Multi-key pooling and automatic provider failover are not implemented yet/)
+  assert.doesNotMatch(body, /live provider pool|fallback chain/i)
+})
+
+test('the roadmap distinguishes runtime pipeline code from production activation', async () => {
+  await migrate()
+  const body = await (await app().request('/roadmap')).text()
+  assert.match(body, /production telemetry does not yet show pipeline\/stage execution/)
+  assert.match(body, /Deposit finality — in progress, not proven complete/)
+  assert.match(body, /confirmation-depth enforcement and canonical reorg reconciliation remain unproven/)
 })
 
 test('the partnership page states terms are private and names only disclosed partners', async () => {
