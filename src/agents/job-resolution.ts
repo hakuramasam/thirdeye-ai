@@ -25,7 +25,7 @@ import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.
 
 import { query, one, tx } from '../db/index.js'
 import { createTask, type AgentTaskRow } from './tasks.js'
-import { resolveTeamAgentBindingForRole, assignTaskToTeamRole, claimTeamTask, failTeamTask } from './team-bindings.js'
+import { resolveTeamAgentBindingForRole, assignTaskToTeamRole, claimTeamTask, failTeamTask, renewTeamTaskLease, recoverExpiredTeamTask } from './team-bindings.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -415,14 +415,18 @@ export async function dispatchJob(
     const frontier = await frontierStage(input.correlationId)
     if (!frontier) return { correlationId: input.correlationId, stages: jobStageIds(), rows: existingRows, completed: true }
     if (frontier.row?.status === 'in_progress') {
-      throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" is already claimed; do not dispatch it twice`)
+      const hermes = await resolveTeamAgentBindingForRole('tdt_hermes', user.id)
+      if (!hermes || !hermes.dispatches) throw new StageOrderError('owner_unavailable', 'The HERMES role has no active, owner-matched recovery binding')
+      const recovered = await recoverExpiredTeamTask(hermes.api_key_id, frontier.row.id)
+      if (!recovered) throw new StageOrderError('stage_in_flight', `stage "${frontier.stage.id}" still has a live lease; do not dispatch it twice`)
+      cursor = recovered
     }
     if (frontier.row?.status === 'failed') {
       return { correlationId: input.correlationId, stages: existingRows.map((row) => String(row.stage_id)), rows: existingRows, completed: false }
     }
-    if (frontier.row) {
+    if (frontier.row && frontier.row.status !== 'in_progress') {
       cursor = frontier.row
-    } else {
+    } else if (!frontier.row) {
       const prior = existingRows[existingRows.length - 1]
       cursor = await createTask({
         id: jobTaskId(input.correlationId, frontier.stage.id),
@@ -475,14 +479,40 @@ export async function dispatchJob(
     const claimed = await claimTeamTask(roleBinding.api_key_id, cursor.id)
     if (!claimed) throw new StageOrderError('claim_lost', `task ${cursor.id} was not claimable by its bound role`)
 
-    const result = await runAgent(agent, claimed.instruction, user, {
-      ...deps,
-      allowWrite: false,
-      correlationId: input.correlationId,
-      taskId: claimed.id,
-      pipelineId: JOB_RESOLUTION_PIPELINE_ID,
-      stageId: stage.id,
-    })
+    let leaseLost = false
+    let renewalPromise: Promise<void> | null = null
+    const heartbeat = (): Promise<void> => {
+      if (leaseLost) return Promise.reject(new StageOrderError('claim_lost', 'task ' + claimed.id + ' no longer has execution authority'))
+      if (!renewalPromise) {
+        renewalPromise = (async () => {
+          const renewed = await renewTeamTaskLease(roleBinding.api_key_id, claimed.id, {
+            leaseToken: claimed.lease_token, claimGeneration: claimed.claim_generation,
+          })
+          if (!renewed) {
+            leaseLost = true
+            throw new StageOrderError('claim_lost', 'task ' + claimed.id + ' lease expired or was superseded')
+          }
+        })().finally(() => { renewalPromise = null })
+      }
+      return renewalPromise
+    }
+    const heartbeatTimer = setInterval(() => { void heartbeat().catch(() => {}) }, 60_000)
+    let result
+    try {
+      result = await runAgent(agent, claimed.instruction, user, {
+        ...deps,
+        allowWrite: false,
+        teamApiKeyId: roleBinding.api_key_id,
+        onHeartbeat: heartbeat,
+        shouldStop: () => leaseLost,
+        correlationId: input.correlationId,
+        taskId: claimed.id,
+        pipelineId: JOB_RESOLUTION_PIPELINE_ID,
+        stageId: stage.id,
+      })
+    } finally {
+      clearInterval(heartbeatTimer)
+    }
 
     if (result.status !== 'success') {
       const failed = await failTeamTask(roleBinding.api_key_id, claimed.id, result.error ?? 'agent run failed', {
