@@ -86,6 +86,9 @@ export async function getModelRow(modelName: string): Promise<ModelRow | null> {
 }
 
 export function deriveProviderName(model: ModelRow): string {
+  // Hugging Face Inference Endpoints expose an OpenAI-compatible vLLM API. Keep
+  // credential lookup stable regardless of the generated endpoint hostname.
+  if (model.provider === 'huggingface') return 'huggingface'
   if (model.provider === 'openai' || model.provider === 'anthropic' || model.provider === 'mock') {
     return model.provider
   }
