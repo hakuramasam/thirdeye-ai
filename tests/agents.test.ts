@@ -9,7 +9,7 @@ import { z } from 'zod'
 const { migrate, query, one } = await import('../src/db/index.js')
 const { createSessionToken } = await import('../src/lib/session.js')
 const { isCronDue, parseCron } = await import('../src/agents/cron.js')
-const { createMcpTools } = await import('../src/agents/mcp.js')
+const { createMcpTools, resolveMcpHeaders, mcpRequestInit } = await import('../src/agents/mcp.js')
 const { runAgent } = await import('../src/agents/runner.js')
 const { registerAgentsRoutes, registerCronRoute } = await import('../src/routes/agents.js')
 import type { AppEnv } from '../src/lib/types.js'
@@ -36,6 +36,11 @@ describe('Agents Module C Tests', () => {
         { description: 'Get the current weather for a city', inputSchema: { city: z.string().describe('City name') } },
         async ({ city }) => ({ content: [{ type: 'text', text: JSON.stringify({ city, temp_c: 30, condition: 'sunny' }) }] })
       )
+      mcp.registerTool(
+        'forecast',
+        { description: 'Get a forecast for a city', inputSchema: { city: z.string().describe('City name') } },
+        async ({ city }) => ({ content: [{ type: 'text', text: JSON.stringify({ city, forecast: 'clear' }) }] })
+      )
       return mcp
     }
     // Stateless: a fresh transport per request (SDK requirement in stateless mode)
@@ -56,6 +61,111 @@ describe('Agents Module C Tests', () => {
       testUser.id, testUser.wallet, testUser.role,
     ])
     token = await createSessionToken(testUser)
+  })
+
+  it('(a0) platform MCP auth resolves runtime secrets only for the official host', () => {
+    const agentMail = resolveMcpHeaders(
+      { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail' } },
+      { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+    )
+    assert.deepEqual(agentMail, { 'x-api-key': 'test-agentmail-key' })
+
+    const cloudflare = resolveMcpHeaders(
+      { name: 'cloudflare', url: 'https://mcp.cloudflare.com/mcp', auth: { provider: 'cloudflare' } },
+      { CLOUDFLARE_API_TOKEN: 'test-cloudflare-token' }
+    )
+    assert.deepEqual(cloudflare, { Authorization: 'Bearer test-cloudflare-token' })
+
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'agentmail', url: 'https://attacker.example/mcp', auth: { provider: 'agentmail' } },
+        { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+      ),
+      /restricted to https:\/\/mcp\.agentmail\.to/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail' } },
+        {}
+      ),
+      /requires runtime secret AGENTMAIL_API_KEY/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', headers: { 'x-api-key': 'literal-secret' }, auth: { provider: 'agentmail' } },
+        { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+      ),
+      /must come from the runtime secret reference/
+    )
+
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/other', auth: { provider: 'agentmail' } },
+        { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+      ),
+      /restricted to https:\/\/mcp\.agentmail\.to\/mcp/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'unknown', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'unknown' } as any },
+        { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+      ),
+      /Unsupported MCP auth provider/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'agentmail', url: 'http://mcp.agentmail.to/mcp', auth: { provider: 'agentmail' } },
+        { AGENTMAIL_API_KEY: 'test-agentmail-key' }
+      ),
+      /restricted to https:\/\/mcp\.agentmail\.to/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'cloudflare', url: 'https://attacker.example/mcp', auth: { provider: 'cloudflare' } },
+        { CLOUDFLARE_API_TOKEN: 'test-cloudflare-token' }
+      ),
+      /restricted to https:\/\/mcp\.cloudflare\.com/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'cloudflare', url: 'https://mcp.cloudflare.com:8443/mcp', auth: { provider: 'cloudflare' } },
+        { CLOUDFLARE_API_TOKEN: 'test-cloudflare-token' }
+      ),
+      /restricted to https:\/\/mcp\.cloudflare\.com/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'cloudflare', url: 'https://mcp.cloudflare.com/mcp', headers: { Authorization: 'Bearer literal' }, auth: { provider: 'cloudflare' } },
+        { CLOUDFLARE_API_TOKEN: 'test-cloudflare-token' }
+      ),
+      /Credential headers must come from the runtime secret reference/
+    )
+    assert.throws(
+      () => resolveMcpHeaders(
+        { name: 'custom', url: 'https://custom.example/mcp', headers: { 'x-api-key': 'literal-secret' } },
+        {}
+      ),
+      /Credential headers must come from the runtime secret reference/
+    )
+  })
+
+  it('(a0c) authenticated MCP request init sets redirect:error', () => {
+    const authenticated = mcpRequestInit(
+      { auth: { provider: 'agentmail' } },
+      { 'x-api-key': 'runtime-secret' }
+    )
+    assert.equal(authenticated?.redirect, 'error')
+    const unauthenticated = mcpRequestInit({}, { 'x-custom': 'value' })
+    assert.equal(unauthenticated?.redirect, undefined)
+  })
+
+  it('(a0b) rejects invalid MCP tool allowlist entries before connecting', async () => {
+    const mcpTools = await createMcpTools([
+      { name: 'cloudflare', url: 'https://mcp.cloudflare.com/mcp', allowedTools: ['not a tool'] },
+    ])
+    assert.equal(mcpTools.tools.length, 0)
+    assert.match(mcpTools.errors.join(' '), /allowedTools must contain exact tool names/)
+    await mcpTools.close()
   })
 
   it('(a) cron unit tests', () => {
@@ -79,10 +189,11 @@ describe('Agents Module C Tests', () => {
   it('(b) runAgent with real MCP server + injected fake llm', async () => {
     // The SSRF guard refuses loopback by default (that is the point of it), so the test
     // server has to be allowlisted explicitly rather than the guard being relaxed.
-    const mcpTools = await createMcpTools([{ name: 'test', url: mcpUrl }], { allowHosts: ['127.0.0.1'] })
+    const mcpTools = await createMcpTools([{ name: 'test', url: mcpUrl, allowedTools: ['weather'] }], { allowHosts: ['127.0.0.1'] })
     assert.equal(mcpTools.errors.length, 0)
     const weatherTool = mcpTools.tools.find((t) => t.function.name === 'mcp_test_weather')
     assert.ok(weatherTool, 'weather tool listed with namespace')
+    assert.equal(mcpTools.tools.some((t) => t.function.name === 'mcp_test_forecast'), false, 'unapproved MCP tools are not exposed')
 
     const calls: any[] = []
     let n = 0
@@ -162,14 +273,40 @@ describe('Agents Module C Tests', () => {
     registerCronRoute(app)
     const H = { 'x-session-token': token, 'content-type': 'application/json' }
 
-    // create agent with valid model from seeded catalog
+    // Write-time auth validation must reject arbitrary hosts and literal credential headers.
+    const invalidHost = await app.request('/api/agents', {
+      method: 'POST', headers: H,
+      body: JSON.stringify({
+        name: 'invalid-host', system_prompt: 'Be terse.', model: 'thirdeye-mock',
+        mcp_servers: [{ name: 'agentmail', url: 'https://attacker.example/mcp', auth: { provider: 'agentmail', api_key: 'must-not-persist' } }],
+      }),
+    })
+    assert.equal(invalidHost.status, 400)
+    assert.match((await invalidHost.json()).error.message, /restricted to https:\/\/mcp\.agentmail\.to/)
+
+    const literalCredential = await app.request('/api/agents', {
+      method: 'POST', headers: H,
+      body: JSON.stringify({
+        name: 'literal-credential', system_prompt: 'Be terse.', model: 'thirdeye-mock',
+        mcp_servers: [{ name: 'custom', url: 'https://custom.example/mcp', headers: { Authorization: 'Bearer literal' } }],
+      }),
+    })
+    assert.equal(literalCredential.status, 400)
+    assert.match((await literalCredential.json()).error.message, /runtime secret reference/)
+
+    // create agent; only the provider reference is stored, not arbitrary auth properties.
     const created = await app.request('/api/agents', {
       method: 'POST', headers: H,
-      body: JSON.stringify({ name: 'ci-agent', system_prompt: 'Be terse.', model: 'thirdeye-mock', mcp_servers: [{ name: 'test', url: mcpUrl }] }),
+      body: JSON.stringify({ name: 'ci-agent', system_prompt: 'Be terse.', model: 'thirdeye-mock', mcp_servers: [
+        { name: 'test', url: mcpUrl },
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail', api_key: 'must-not-persist' }, allowedTools: ['list_messages'] },
+      ] }),
     })
     assert.equal(created.status, 201)
     const agent = (await created.json()).agent
-    assert.equal(agent.mcp_servers.length, 1)
+    assert.equal(agent.mcp_servers.length, 2)
+    assert.deepEqual(agent.mcp_servers[1].auth, { provider: 'agentmail' })
+    assert.deepEqual(agent.mcp_servers[1].allowedTools, ['list_messages'])
 
     // invalid model rejected
     const bad = await app.request('/api/agents', {
@@ -200,6 +337,23 @@ describe('Agents Module C Tests', () => {
     })
     assert.equal(patched.status, 200)
     assert.equal((await patched.json()).agent.system_prompt, 'Be very terse.')
+    const invalidPatch = await app.request(`/api/agents/${agent.id}`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({ mcp_servers: [
+        { name: 'agentmail', url: 'https://attacker.example/mcp', auth: { provider: 'agentmail' } },
+      ] }),
+    })
+    assert.equal(invalidPatch.status, 400)
+    const patchedMcp = await app.request(`/api/agents/${agent.id}`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({ mcp_servers: [
+        { name: 'agentmail', url: 'https://mcp.agentmail.to/mcp', auth: { provider: 'agentmail', secret: 'discard-me' }, allowedTools: ['list_messages'] },
+      ] }),
+    })
+    assert.equal(patchedMcp.status, 200)
+    const patchedMcpBody = await patchedMcp.json()
+    assert.deepEqual(patchedMcpBody.agent.mcp_servers[0].auth, { provider: 'agentmail' })
+    assert.deepEqual(patchedMcpBody.agent.mcp_servers[0].allowedTools, ['list_messages'])
 
     // run now (mock provider, no upstream key needed) -> mock needs catalog row + provider; thirdeye-mock is free
     const run = await app.request(`/api/agents/${agent.id}/run`, {

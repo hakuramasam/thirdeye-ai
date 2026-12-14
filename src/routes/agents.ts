@@ -7,10 +7,11 @@ import type { SessionApp } from '../lib/session.js'
 import { requireUser } from '../lib/session.js'
 import { parseCron, isCronDue } from '../agents/cron.js'
 import { runAgent, type AgentRow } from '../agents/runner.js'
+import { validateMcpServerAuthConfig } from '../agents/mcp.js'
 import { pipelineIds } from '../agents/pipeline.js'
 import { acquireScheduleLock, finishScheduleLock, cronSlotKey } from '../agents/schedule-lock.js'
 
-type McpServerIn = { name?: string; url?: string; headers?: Record<string, string> }
+type McpServerIn = { name?: string; url?: string; headers?: Record<string, string>; auth?: { provider: string; [key: string]: unknown }; allowedTools?: string[] }
 
 const MAX_AGENTS = 20
 const MAX_MCP_SERVERS = 5
@@ -26,7 +27,30 @@ function validMcpServers(v: unknown): { ok: boolean; servers?: any[]; error?: st
     if (typeof s.url !== 'string' || !/^https?:\/\//.test(s.url)) {
       return { ok: false, error: `MCP server '${s.name}': url must be http(s)` }
     }
-    servers.push({ name: s.name, url: s.url, ...(s.headers && typeof s.headers === 'object' ? { headers: s.headers } : {}) })
+    if (s.headers !== undefined && (!s.headers || typeof s.headers !== 'object' || Array.isArray(s.headers) ||
+      Object.entries(s.headers).some(([name, value]) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || typeof value !== 'string' || /[\r\n]/.test(value)))) {
+      return { ok: false, error: `MCP server '${s.name}': headers must be a string map without line breaks` }
+    }
+    if (s.allowedTools !== undefined && (!Array.isArray(s.allowedTools) || s.allowedTools.some((name) => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name)))) {
+      return { ok: false, error: `MCP server '${s.name}': allowedTools must contain exact tool names` }
+    }
+    try {
+      validateMcpServerAuthConfig({
+        name: s.name,
+        url: s.url,
+        headers: s.headers,
+        auth: s.auth as any,
+      })
+    } catch (error: any) {
+      return { ok: false, error: `MCP server '${s.name}': ${error?.message ?? 'invalid auth configuration'}` }
+    }
+    servers.push({
+      name: s.name,
+      url: s.url,
+      ...(s.headers ? { headers: { ...s.headers } } : {}),
+      ...(s.auth ? { auth: { provider: s.auth.provider } } : {}),
+      ...(s.allowedTools !== undefined ? { allowedTools: [...s.allowedTools] } : {}),
+    })
   }
   return { ok: true, servers }
 }
