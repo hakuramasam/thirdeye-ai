@@ -383,7 +383,8 @@ export async function advanceJob(
         JOB_RESOLUTION_PIPELINE_ID,
         following.id,
         `${following.title} (${following.id})`,
-        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }),
+        instructionFor(following, { correlationId: row.correlation_id, title: `continuation of ${row.correlation_id}` }) +
+          (artifactId ? ` Upstream artifact address: ${artifactId}. Read this predecessor evidence with the read_artifact tool before doing this stage's work.` : ''),
         row.priority,
         row.id,
       ]
