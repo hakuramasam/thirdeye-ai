@@ -135,6 +135,8 @@ describe('canonical team-agent role bindings', () => {
       userId: ownerId, taskId: task.id, correlationId: task.correlation_id,
       kind: 'test_report', content: 'QA evidence',
     })
+    await query(`UPDATE agent_tasks SET status = 'completed', artifacts = $2::jsonb, lease_token = NULL, lease_expires_at = NULL WHERE id = $1`,
+      [task.id, JSON.stringify([artifact.id])])
     assert.equal((await readTeamTaskArtifact(principals.qa.keyId, artifact.id))?.id, artifact.id)
     assert.equal(await readTeamTaskArtifact(principals.sentinel.keyId, artifact.id), null)
   })
