@@ -380,6 +380,14 @@ async function runAgentInner(
     spend: number,
     error: string | null
   ): Promise<RunResult> => {
+    if (status === 'success') {
+      await deps.onHeartbeat?.()
+      if (deps.shouldStop?.()) {
+        status = 'error'
+        output = null
+        error = 'task_lease_lost: execution authority was revoked before artifact persistence'
+      }
+    }
     await query(
       `UPDATE agent_runs SET status=$1, output=$2, tool_calls=$3, spend_usd_micros=$4, error=$5 WHERE id=$6`,
       [status, output, toolCalls, spend, error, runId]
