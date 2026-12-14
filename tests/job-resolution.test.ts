@@ -1,4 +1,6 @@
 process.env.PGLITE_DIR = 'memory://'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENABLED = 'true'
+process.env.THIRDEYE_TEAM_ROLE_BINDINGS_ENV = 'staging'
 
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -7,6 +9,7 @@ import { readFileSync } from 'node:fs'
 
 const { migrate, query, one } = await import('../src/db/index.js')
 const { createTask } = await import('../src/agents/tasks.js')
+const { bindTeamAgentRole } = await import('../src/agents/team-bindings.js')
 const {
   JOB_RESOLUTION_WORKFLOW,
   JOB_RESOLUTION_PIPELINE_ID,
@@ -66,36 +69,98 @@ describe('PH2-005 job resolution queue', () => {
     await query(`INSERT INTO users (id, wallet, role) VALUES ($1,$2,'user')`, [userId, wallet])
 
     const owners = [...new Set(jobStages().map((stage) => stage.owner))]
+    const rolePrincipals: Record<string, { agentId: string; keyId: string }> = {}
     for (const owner of owners) {
+      const agentId = `runtime_${owner}_${runId.slice(0, 8)}`
+      const keyId = `key_${owner}_${runId.slice(0, 8)}`
+      rolePrincipals[owner] = { agentId, keyId }
       await query(
         `INSERT INTO agents (id, user_id, name, system_prompt, model, can_delegate, repo_access, budget_usd_micros, max_steps, status)
          VALUES ($1,$2,$3,'execute only the assigned stage','stub-model',false,'none',100000,2,'active')`,
-        [owner, userId, owner]
+        [agentId, userId, owner]
       )
+      await query(
+        `INSERT INTO api_keys (id, user_id, name, key_hash, key_prefix, scope)
+         VALUES ($1,$2,$3,$4,$5,'api')`,
+        [keyId, userId, `${owner} test key`, `hash_${owner}_${runId}`, `sk-test-${owner}`]
+      )
+      await bindTeamAgentRole({
+        teamAgentId: owner as any, ownerUserId: userId, runtimeAgentId: agentId, apiKeyId: keyId,
+      })
     }
 
-    const llm = {
-      call: async () => ({ content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }),
+    let artifactReads = 0
+    let testStageArtifactReads = 0
+    let readCallId = 0
+    const llm: any = {
+      call: async (params: any) => {
+        const userMessage = params.messages?.find((message: any) => message.role === 'user')
+        const instruction = String(userMessage?.content ?? '')
+        const artifactIds = [...instruction.matchAll(/art_[0-9a-f]{20}/g)].map((match: RegExpMatchArray) => match[0])
+        const toolMessages = params.messages?.filter((message: any) => message.role === 'tool') ?? []
+        const missing = artifactIds.filter((id: string) => !toolMessages.some((message: any) => String(message.content ?? '').includes(id)))
+        if (missing.length > 0) {
+          const calls = missing.map((id: string) => ({
+            id: `read_artifact_${++readCallId}`, type: 'function' as const,
+            function: { name: 'read_artifact', arguments: JSON.stringify({ id }) },
+          }))
+          return { content: '', tool_calls: calls, prompt_tokens: 1, completion_tokens: 1 }
+        }
+        if (artifactIds.length > 0) {
+          artifactReads += artifactIds.length
+          if (instruction.includes('Stage 5/9 "test"')) testStageArtifactReads = artifactIds.length
+          for (const message of toolMessages) {
+            if (artifactIds.some((id: string) => String(message.content ?? '').includes(id))) {
+              const read = JSON.parse(String(message.content))
+              assert.ok(read.content, 'artifact read tool must return the complete persisted evidence body')
+            }
+          }
+        }
+        return { content: 'stage evidence: verified by runner', prompt_tokens: 1, completion_tokens: 1 }
+      },
     }
+    let cancelRequested = false
+    const cancelledRun = await dispatchJob(
+      { correlationId, title: 'integration lifecycle smoke test' },
+      user,
+      {
+        llm: { call: async () => {
+          cancelRequested = true
+          return { content: 'cancel after this model response', prompt_tokens: 1, completion_tokens: 1 }
+        } },
+        shouldStop: () => cancelRequested,
+      }
+    )
+    assert.equal(cancelledRun.completed, false, 'a cancelled stage must not be reported complete')
+    assert.equal(cancelledRun.rows[0].status, 'in_progress', 'cancellation must leave the lease fenced for expiry recovery')
+    const cancelledGeneration = Number(cancelledRun.rows[0].claim_generation)
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [cancelledRun.rows[0].id])
+
     const result = await dispatchJob(
       { correlationId, title: 'integration lifecycle smoke test' },
       user,
       { llm, allowWrite: false }
     )
 
+    assert.ok(Number((await readJob(correlationId))[0].claim_generation) > cancelledGeneration,
+      'a restarted dispatcher must recover the expired lease with a new claim generation')
+    assert.ok(artifactReads >= 1, 'downstream specialists must invoke read_artifact on predecessor evidence')
+    assert.equal(testStageArtifactReads, 2, 'QA test stage must receive both pull_request and acceptance_criteria artifacts')
     assert.equal(result.completed, false, 'production release must remain owner-gated')
     assert.deepEqual(result.stages, jobStageIds().slice(0, 8), 'runner should execute through release readiness and expose the queued release gate')
     const persisted = await readJob(correlationId)
     assert.equal(persisted.length, 8, 'the next release task should be durably queued')
     for (const row of persisted.slice(0, 7)) {
       assert.equal(row.status, 'completed', `${row.stage_id} must complete through the runner`)
-      assert.ok(row.owner_agent_id, `${row.stage_id} must retain its claimed agent id`)
+      assert.equal(row.owner_agent_id, rolePrincipals[String(row.owner_team_agent_id)].agentId)
+      assert.equal(row.owner_team_agent_id, jobStages().find((stage) => stage.id === row.stage_id)?.owner)
       const artifacts = await query(
-        `SELECT id, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
+        `SELECT id, kind, task_id, stage_id, pipeline_id FROM agent_artifacts WHERE user_id = $1 AND task_id = $2`,
         [userId, row.id]
       )
       assert.equal(artifacts.rowCount, 1, `${row.stage_id} must persist one addressable runner artifact`)
       assert.equal(artifacts.rows[0].stage_id, row.stage_id)
+      assert.equal(artifacts.rows[0].kind, jobStages().find((stage) => stage.id === row.stage_id)?.produces)
       assert.equal(artifacts.rows[0].pipeline_id, JOB_RESOLUTION_PIPELINE_ID)
       assert.deepEqual(row.artifacts, [artifacts.rows[0].id], 'task must persist its addressable artifact reference')
     }
@@ -111,6 +176,8 @@ describe('PH2-005 job resolution queue', () => {
 
     await query(`DELETE FROM agent_artifacts WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agent_runs WHERE user_id = $1`, [userId])
+    await query(`DELETE FROM team_agent_bindings WHERE owner_user_id = $1`, [userId])
+    await query(`DELETE FROM api_keys WHERE user_id = $1`, [userId])
     await query(`DELETE FROM agents WHERE user_id = $1`, [userId])
     await query(`DELETE FROM users WHERE id = $1`, [userId])
   })
@@ -186,7 +253,7 @@ describe('PH2-005 job resolution queue', () => {
     const walked: string[] = [ids[0]]
     for (let cursor = nextStageId(ids[0]); cursor; cursor = nextStageId(cursor)) walked.push(cursor)
     assert.deepEqual(walked, ids)
-    assert.equal(advanceJob.length, 3, 'advanceJob accepts (taskId, output, ownerAgentId): ownership is explicit and no target-stage argument exists')
+    assert.equal(advanceJob.length, 4, 'advanceJob accepts (taskId, output, ownerAgentId, claim): ownership and claim fencing are explicit; no target-stage argument exists')
 
     assert.throws(
       () => nextStageId('not_a_stage'),

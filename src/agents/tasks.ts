@@ -46,6 +46,13 @@ export type AgentTaskRow = {
   title: string
   instruction: string
   owner_agent_id: string | null
+  /** Canonical role binding and owner account, populated only for role-bound team tasks. */
+  owner_team_agent_id?: string | null
+  user_id?: string | null
+  /** Internal claim fence; raw lease tokens are returned only to the claiming principal. */
+  lease_token?: string | null
+  lease_expires_at?: string | Date | null
+  claim_generation?: number
   status: TaskStatus
   priority: string | null
   parent_task_id: string | null

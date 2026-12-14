@@ -7,7 +7,7 @@
  *
  * This is an authorization foundation only. It does not expose an HTTP or MCP transport.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import organization from '../../team/organization.json' with { type: 'json' }
 import { one, query, tx } from '../db/index.js'
 
@@ -81,6 +81,9 @@ export async function initializeTeamAgentBindings(): Promise<void> {
        FOR EACH ROW EXECUTE FUNCTION team_agent_binding_events_append_only()`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS user_id text REFERENCES users(id) ON DELETE CASCADE`,
     `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS owner_team_agent_id text REFERENCES team_agent_roles(id)`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz`,
+    `ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS idx_team_bindings_owner ON team_agent_bindings(owner_user_id, status)`,
     `CREATE INDEX IF NOT EXISTS idx_team_binding_events_task ON team_agent_binding_events(task_id, created_at)`,
   ]
@@ -207,6 +210,26 @@ export async function resolveTeamAgentBinding(apiKeyId: string): Promise<TeamAge
   ) as TeamAgentBinding | null
 }
 
+/** Resolve a canonical role for one owner account without accepting caller-supplied runtime ids. */
+export async function resolveTeamAgentBindingForRole(
+  teamAgentId: TeamAgentRoleId,
+  ownerUserId: string
+): Promise<TeamAgentBinding | null> {
+  return await one(
+    `SELECT r.id AS team_agent_id, r.role_key, r.display_name, r.mandate,
+            b.owner_user_id, b.runtime_agent_id, b.api_key_id, b.status,
+            r.independent_verification, r.dispatches
+       FROM team_agent_bindings b
+       JOIN team_agent_roles r ON r.id = b.team_agent_id
+       JOIN api_keys k ON k.id = b.api_key_id
+       JOIN agents a ON a.id = b.runtime_agent_id
+      WHERE b.team_agent_id = $1 AND b.owner_user_id = $2 AND b.status = 'active'
+        AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
+        AND a.user_id = $2 AND a.status = 'active'`,
+    [teamAgentId, ownerUserId]
+  ) as TeamAgentBinding | null
+}
+
 /** HERMES alone assigns a queued/blocked task to another already-bound team role. */
 export async function assignTaskToTeamRole(
   actorApiKeyId: string,
@@ -291,7 +314,9 @@ export async function readTeamTask(apiKeyId: string, taskId: string): Promise<an
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
     apiKeyId, taskId, action: 'task.read', outcome: task ? 'allowed' : 'denied',
   })
-  return task ?? null
+  if (!task) return null
+  const { lease_token: _leaseToken, ...safeTask } = task
+  return safeTask
 }
 
 /** A team credential can claim only tasks explicitly assigned to its canonical role. */
@@ -299,8 +324,11 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
   return await tx(async (q) => {
+    const leaseToken = randomBytes(32).toString('hex')
     const result = await q(
       `UPDATE agent_tasks SET status = 'in_progress', owner_agent_id = $3,
+              lease_token = $6, lease_expires_at = now() + interval '5 minutes',
+              claim_generation = claim_generation + 1,
               started_at = COALESCE(started_at, now()), updated_at = now()
         WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $4
           AND (owner_agent_id IS NULL OR owner_agent_id = $3) AND status IN ('queued','blocked')
@@ -313,11 +341,96 @@ export async function claimTeamTask(apiKeyId: string, taskId: string): Promise<a
               AND k.user_id = $2 AND k.scope = 'api' AND a.user_id = $2 AND a.status = 'active'
           )
         RETURNING *`,
-      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId]
+      [taskId, binding.owner_user_id, binding.runtime_agent_id, binding.team_agent_id, apiKeyId, createHash('sha256').update(leaseToken).digest('hex')]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
       apiKeyId, taskId, action: 'task.claim', outcome: result.rows[0] ? 'allowed' : 'denied',
+    }, q)
+    return result.rows[0] ? { ...result.rows[0], lease_token: leaseToken } : null
+  })
+}
+
+/** Extend only the exact, still-live claim. A stale worker cannot keep a superseded lease alive. */
+export async function renewTeamTaskLease(
+  apiKeyId: string,
+  taskId: string,
+  claim: { leaseToken: string; claimGeneration: number }
+): Promise<any | null> {
+  const binding = await resolveTeamAgentBinding(apiKeyId)
+  if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Lease renewal requires the current claim token and generation.')
+  }
+  const leaseHash = createHash('sha256').update(claim.leaseToken).digest('hex')
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks SET lease_expires_at = now() + interval '5 minutes', updated_at = now()
+        WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $4 AND status = 'in_progress'
+          AND lease_token = $5 AND claim_generation = $6 AND lease_expires_at > now()
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = $3 AND b.api_key_id = $7 AND b.status = 'active'
+              AND b.owner_user_id = $2 AND k.revoked_at IS NULL AND k.scope = 'api'
+              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+          )
+        RETURNING id, status, owner_agent_id, owner_team_agent_id, claim_generation, lease_expires_at`,
+      [taskId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id,
+        leaseHash, claim.claimGeneration, apiKeyId]
+    )
+    await recordBindingEvent({
+      teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
+      apiKeyId, taskId, action: 'task.lease.renew', outcome: result.rows[0] ? 'allowed' : 'denied',
+      metadata: { claim_generation: claim.claimGeneration },
+    }, q)
+    return result.rows[0] ?? null
+  })
+}
+
+/** HERMES may release an expired lease for retry; no active worker or stale generation is reset. */
+export async function recoverExpiredTeamTask(actorApiKeyId: string, taskId: string): Promise<any | null> {
+  const actor = await resolveTeamAgentBinding(actorApiKeyId)
+  if (!actor || actor.team_agent_id !== 'tdt_hermes' || !actor.dispatches) {
+    throw new TeamBindingError('dispatch_forbidden', 'Only the active HERMES binding may recover expired team-task leases.')
+  }
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks t
+          SET status = 'blocked', owner_agent_id = NULL,
+              lease_token = NULL, lease_expires_at = NULL,
+              attempt = attempt + 1, updated_at = now()
+        WHERE t.id = $1 AND t.user_id = $2 AND t.status = 'in_progress'
+          AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at <= now()
+          AND t.owner_team_agent_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings h
+            JOIN api_keys hk ON hk.id = h.api_key_id
+            JOIN agents ha ON ha.id = h.runtime_agent_id
+            WHERE h.team_agent_id = 'tdt_hermes' AND h.owner_user_id = $2
+              AND h.api_key_id = $3 AND h.status = 'active'
+              AND hk.revoked_at IS NULL AND hk.scope = 'api' AND hk.user_id = $2
+              AND ha.user_id = $2 AND ha.status = 'active'
+          )
+          AND EXISTS (
+            SELECT 1 FROM team_agent_bindings b
+            JOIN api_keys k ON k.id = b.api_key_id
+            JOIN agents a ON a.id = b.runtime_agent_id
+            WHERE b.team_agent_id = t.owner_team_agent_id AND b.owner_user_id = $2
+              AND b.status = 'active' AND k.revoked_at IS NULL AND k.scope = 'api'
+              AND k.user_id = $2 AND a.user_id = $2 AND a.status = 'active'
+          )
+        RETURNING t.*`,
+      [taskId, actor.owner_user_id, actorApiKeyId]
+    )
+    await recordBindingEvent({
+      teamAgentId: result.rows[0]?.owner_team_agent_id ?? 'tdt_hermes',
+      actorTeamAgentId: 'tdt_hermes', ownerUserId: actor.owner_user_id,
+      apiKeyId: actorApiKeyId, taskId, action: 'task.lease.recover',
+      outcome: result.rows[0] ? 'allowed' : 'denied',
+      metadata: result.rows[0] ? { claim_generation: result.rows[0].claim_generation } : {},
     }, q)
     return result.rows[0] ?? null
   })
@@ -328,16 +441,22 @@ export async function completeTeamTask(
   apiKeyId: string,
   taskId: string,
   resultValue: unknown,
-  artifacts?: unknown[]
+  artifacts?: unknown[],
+  claim?: { leaseToken: string; claimGeneration: number }
 ): Promise<any | null> {
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Task completion requires the current claim lease token and generation.')
+  }
   return await tx(async (q) => {
     const result = await q(
       `UPDATE agent_tasks SET status = 'completed', result = $4::jsonb,
-              artifacts = COALESCE($5::jsonb, artifacts), completed_at = now(), updated_at = now()
+              artifacts = COALESCE($5::jsonb, artifacts), completed_at = now(), updated_at = now(),
+              lease_token = NULL, lease_expires_at = NULL
         WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
           AND owner_agent_id = $6 AND status = 'in_progress'
+          AND lease_token = $8 AND claim_generation = $9 AND lease_expires_at > now()
           AND EXISTS (
             SELECT 1 FROM team_agent_bindings b
             JOIN api_keys k ON k.id = b.api_key_id
@@ -348,7 +467,8 @@ export async function completeTeamTask(
           )
         RETURNING *`,
       [taskId, binding.owner_user_id, binding.team_agent_id, JSON.stringify(resultValue ?? null),
-        artifacts === undefined ? null : JSON.stringify(artifacts), binding.runtime_agent_id, apiKeyId]
+        artifacts === undefined ? null : JSON.stringify(artifacts), binding.runtime_agent_id, apiKeyId,
+        createHash('sha256').update(claim.leaseToken).digest('hex'), claim.claimGeneration]
     )
     await recordBindingEvent({
       teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
@@ -358,31 +478,91 @@ export async function completeTeamTask(
   })
 }
 
+/** Fail only the current role-bound claim; an expired or superseded lease cannot rewrite it. */
+export async function failTeamTask(
+  apiKeyId: string,
+  taskId: string,
+  error: string,
+  claim: { leaseToken: string; claimGeneration: number }
+): Promise<any | null> {
+  const binding = await resolveTeamAgentBinding(apiKeyId)
+  if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
+  if (!claim || typeof claim.leaseToken !== 'string' || !claim.leaseToken || !Number.isInteger(claim.claimGeneration)) {
+    throw new TeamBindingError('claim_fence_required', 'Task failure requires the current claim lease token and generation.')
+  }
+  const leaseHash = createHash('sha256').update(claim.leaseToken).digest('hex')
+  return await tx(async (q) => {
+    const result = await q(
+      `UPDATE agent_tasks SET status = 'failed', error = $4, attempt = attempt + 1,
+              updated_at = now(), lease_token = NULL, lease_expires_at = NULL
+        WHERE id = $1 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $5 AND status = 'in_progress'
+          AND lease_token = $6 AND claim_generation = $7 AND lease_expires_at > now()
+        RETURNING *`,
+      [taskId, binding.owner_user_id, binding.team_agent_id, String(error || 'no reason recorded'),
+        binding.runtime_agent_id, leaseHash, claim.claimGeneration]
+    )
+    await recordBindingEvent({
+      teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
+      apiKeyId, taskId, action: 'task.fail', outcome: result.rows[0] ? 'allowed' : 'denied',
+    }, q)
+    return result.rows[0] ?? null
+  })
+}
+
 /** Read an artifact only when it belongs to a task assigned to and claimed by this team role. */
-export async function readTeamTaskArtifact(apiKeyId: string, artifactId: string): Promise<any | null> {
+export async function readTeamTaskArtifact(
+  apiKeyId: string,
+  artifactId: string,
+  consumerTaskId?: string | null
+): Promise<any | null> {
   const binding = await resolveTeamAgentBinding(apiKeyId)
   if (!binding) throw new TeamBindingError('binding_inactive', 'No active team role is bound to this API key.')
   const artifact = await one(
-    `SELECT ar.* FROM agent_artifacts ar
-       JOIN agent_tasks t ON t.id = ar.task_id
-       JOIN team_agent_bindings b ON b.team_agent_id = t.owner_team_agent_id
+    `WITH RECURSIVE consumer AS (
+       SELECT id, parent_task_id, artifacts FROM agent_tasks
+        WHERE id = $6 AND user_id = $2 AND owner_team_agent_id = $3
+          AND owner_agent_id = $5 AND status = 'in_progress'
+     ), ancestors AS (
+       SELECT id, parent_task_id FROM consumer
+       UNION ALL
+       SELECT parent.id, parent.parent_task_id
+         FROM agent_tasks parent JOIN ancestors child ON parent.id = child.parent_task_id
+        WHERE parent.user_id = $2
+     )
+     SELECT ar.* FROM agent_artifacts ar
+       JOIN agent_tasks producer ON producer.id = ar.task_id
+       JOIN team_agent_bindings b ON b.team_agent_id = $3
        JOIN api_keys k ON k.id = b.api_key_id
        JOIN agents a ON a.id = b.runtime_agent_id
-      WHERE ar.id = $1 AND ar.user_id = $2 AND t.user_id = $2
-        AND t.owner_team_agent_id = $3 AND t.owner_agent_id = $4
-        AND b.owner_user_id = $2 AND b.api_key_id = $5 AND b.status = 'active'
+      WHERE ar.id = $1 AND ar.user_id = $2 AND producer.user_id = $2
+        AND producer.status = 'completed'
+        AND ar.id IN (SELECT jsonb_array_elements_text(COALESCE(producer.artifacts, '[]'::jsonb)))
+        AND b.owner_user_id = $2 AND b.api_key_id = $4 AND b.status = 'active'
         AND k.revoked_at IS NULL AND k.scope = 'api' AND k.user_id = $2
-        AND a.user_id = $2 AND a.status = 'active'`,
-    [artifactId, binding.owner_user_id, binding.team_agent_id, binding.runtime_agent_id, apiKeyId]
+        AND a.user_id = $2 AND a.status = 'active'
+        AND (
+          (producer.owner_team_agent_id = $3 AND producer.owner_agent_id = $5)
+          OR (
+            producer.id IN (SELECT id FROM ancestors)
+            AND EXISTS (
+              SELECT 1 FROM consumer c
+               WHERE ar.id IN (SELECT jsonb_array_elements_text(COALESCE(c.artifacts, '[]'::jsonb)))
+            )
+          )
+        )`,
+    [artifactId, binding.owner_user_id, binding.team_agent_id, apiKeyId, binding.runtime_agent_id, consumerTaskId ?? null]
   )
   await recordBindingEvent({
     teamAgentId: binding.team_agent_id, ownerUserId: binding.owner_user_id,
     apiKeyId, action: 'artifact.read', outcome: artifact ? 'allowed' : 'denied',
-    metadata: { artifact_id: artifactId },
+    metadata: { artifact_id: artifactId, consumer_task_id: consumerTaskId ?? null },
   })
   return artifact ?? null
 }
 
+/** Owner revocation is explicit; it does not silently transfer the role to another key. */
+/** Owner revocation is explicit; it does not silently transfer the role to another key. */
 /** Owner revocation is explicit; it does not silently transfer the role to another key. */
 export async function revokeTeamAgentRoleBinding(teamAgentId: TeamAgentRoleId, ownerUserId: string): Promise<boolean> {
   return await tx(async (q) => {

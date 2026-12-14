@@ -15,11 +15,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { query, one } from '../db/index.js'
 import { getPipeline } from './pipeline.js'
+import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 import { recordArtifactEvent, type AuditContext } from './audit-log.js'
 
 /** Kinds a producer may declare. Pipeline stages name their output, so these mirror those names. */
 export const ARTIFACT_KINDS = [
   'task',
+  'task_plan',
   'acceptance_criteria',
   'design',
   'diagnosis',
@@ -28,6 +30,8 @@ export const ARTIFACT_KINDS = [
   'test_report',
   'review',
   'release',
+  'release_plan',
+  'closure',
   'changelog_entry',
   'report',
   'note',
@@ -117,8 +121,13 @@ export function bytesOf(text: string): number {
  * produces, so a run cannot relabel its own output. Free-form runs report a plain `report`.
  */
 export function kindForStage(pipelineId: string | null | undefined, stageId: string | null | undefined): ArtifactKind {
+  if (pipelineId === 'job-resolution') {
+    const workflowStage = jobResolutionWorkflow.steps.find((candidate) => candidate.id === stageId)
+    const produced = workflowStage?.produces
+    return ARTIFACT_KINDS.includes(produced as ArtifactKind) ? (produced as ArtifactKind) : 'report'
+  }
   const pipeline = getPipeline(pipelineId ?? null)
-  const stage = pipeline?.stages.find((s) => s.id === stageId)
+  const stage = pipeline?.stages.find((candidate) => candidate.id === stageId)
   const produced = stage?.produces
   return ARTIFACT_KINDS.includes(produced as ArtifactKind) ? (produced as ArtifactKind) : 'report'
 }
