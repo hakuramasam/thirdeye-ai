@@ -1,0 +1,349 @@
+name: independent-agent-reviews
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: number
+      target_sha:
+        description: Exact PR head SHA to review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: independent-agent-reviews-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Install dependencies
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Validate agent platform contracts
+        id: contracts
+        run: npm run agent:platforms:check
+      - name: Typecheck
+        id: typecheck
+        run: npm run typecheck
+      - name: Full test suite
+        id: tests
+        env:
+          DATABASE_URL: ''
+          DATABASE_URL_UNPOOLED: ''
+        run: npm test
+      - name: Bundle the staging Worker (dry run only)
+        id: worker_bundle
+        run: npx --no-install wrangler deploy --dry-run --config wrangler.worker.jsonc
+      - name: Check reviewer App credentials
+        id: app-credentials
+        env:
+          QA_APP_ID: ${{ secrets.THIRDEYE_QA_APP_ID }}
+          QA_APP_KEY: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$QA_APP_ID" ] && [ -n "$QA_APP_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::THIRDEYE_QA_APP_ID / THIRDEYE_QA_APP_PRIVATE_KEY are not configured; the exact-SHA independent QA check run will not be published on this run."
+          fi
+      - id: app-token
+        if: steps.app-credentials.outputs.available == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_QA_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_QA_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
+      - name: Publish exact-SHA QA check
+        if: always() && steps.app-credentials.outputs.available == 'true'
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          CONTRACTS_OUTCOME: ${{ steps.contracts.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          WORKER_BUNDLE_OUTCOME: ${{ steps.worker_bundle.outcome }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const currentSha = pr.data.head.sha;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              contracts: process.env.CONTRACTS_OUTCOME,
+              typecheck: process.env.TYPECHECK_OUTCOME,
+              tests: process.env.TESTS_OUTCOME,
+              worker_bundle_dry_run: process.env.WORKER_BUNDLE_OUTCOME,
+            };
+            const current = currentSha === targetSha;
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const conclusion = !current ? 'cancelled' : passed ? 'success' : 'failure';
+            const summary = [
+              'Reviewed target SHA: ' + targetSha,
+              'Live PR head SHA: ' + currentSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
+            ].join('\n');
+            await github.rest.checks.create({
+              owner, repo,
+              name: 'thirdeye-qa / independent-review',
+              head_sha: targetSha,
+              status: 'completed',
+              conclusion,
+              output: { title: 'Independent QA ' + conclusion, summary },
+            });
+
+  sentinel:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.target_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Dependency vulnerability audit
+        id: audit
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high --json > npm-audit.json
+      - name: Summarize dependency findings
+        id: audit-summary
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync, existsSync } from 'node:fs';
+          let report = {};
+          let hasReport = false;
+          try {
+            if (existsSync('npm-audit.json')) {
+              report = JSON.parse(readFileSync('npm-audit.json', 'utf8'));
+              hasReport = Boolean(report.metadata?.vulnerabilities);
+            }
+          } catch {}
+          const entries = Object.entries(report.vulnerabilities ?? {});
+          const counts = report.metadata?.vulnerabilities ?? {};
+          const severe = entries.filter(([, item]) => ['critical', 'high'].includes(item.severity));
+          const details = severe.slice(0, 20).map(([name, item]) => '- ' + name + ': ' + item.severity + ' (' + item.range + ')');
+          const summary = [
+            'Runtime dependency audit: ' + (hasReport ? 'completed' : 'not completed'),
+            'Counts: ' + JSON.stringify(counts),
+            ...details,
+            severe.length > 20 ? '- …and ' + (severe.length - 20) + ' more high/critical packages' : '',
+          ].filter(Boolean).join('\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'summary<<EOF\n' + summary + '\nEOF\n');
+          NODE
+      - name: Enforce dependency audit delta
+        id: dependency-gate
+        run: |
+          git fetch origin main
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          let report;
+          try { report = JSON.parse(readFileSync('npm-audit.json', 'utf8')); }
+          catch { console.error('Dependency audit did not produce valid JSON.'); process.exit(1); }
+          if (!report.metadata?.vulnerabilities) {
+            console.error('Dependency audit report is incomplete; refusing a pass.');
+            process.exit(1);
+          }
+          const baseRef = process.env.BASE_REF || 'main';
+          execFileSync('git', ['fetch', 'origin', baseRef], { stdio: 'inherit' });
+          const baseSha = execFileSync('git', ['merge-base', 'origin/' + baseRef, process.env.TARGET_SHA], { encoding: 'utf8' }).trim();
+          const changed = execFileSync('git', ['diff', '--name-only', baseSha + '..' + process.env.TARGET_SHA, '--', 'package.json', 'package-lock.json'], { encoding: 'utf8' }).trim();
+          const severe = Object.entries(report.vulnerabilities ?? {}).filter(([, item]) => ['critical', 'high'].includes(item.severity));
+          // Compare the vulnerable package versions the target lockfile resolves against what the
+          // actual PR base resolves: only advisories newly introduced (or worsened by an upgrade)
+          // fail the gate; identical versions in base are reported as existing baseline debt.
+          let baseLock = {};
+          try { baseLock = JSON.parse(execFileSync('git', ['show', baseSha + ':package-lock.json'], { encoding: 'utf8' })); } catch {}
+          // npm audit's JSON report does not expose resolved versions, so read them
+          // from the target lockfile in the working tree instead.
+          let targetLock = {};
+          try { targetLock = JSON.parse(readFileSync('package-lock.json', 'utf8')); } catch {}
+          const introduced = [];
+          const baseline = [];
+          for (const [name, item] of severe) {
+            const targetVersion = targetLock.packages?.['node_modules/' + name]?.version;
+            const baseVersion = baseLock.packages?.['node_modules/' + name]?.version;
+            if (baseVersion === undefined || targetVersion !== baseVersion) introduced.push(name + '@' + (targetVersion || '?') + ' (base: ' + (baseVersion || 'absent') + ')');
+            else baseline.push(name + '@' + targetVersion);
+          }
+          if (changed && introduced.length) {
+            console.error('This PR introduces or upgrades dependencies with high/critical advisories: ' + introduced.join(', '));
+            process.exit(1);
+          }
+          const delta = !changed
+            ? 'No dependency manifests changed; reported high/critical findings are existing repository baseline debt, not introduced by this PR.'
+            : introduced.length
+              ? 'Introduced high/critical advisories: ' + introduced.join(', ')
+              : 'Dependency manifests changed; all reported high/critical advisories resolve to the same versions as the PR base (baseline debt): ' + baseline.join(', ');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'delta=' + delta + '\n');
+          console.log(delta);
+          NODE
+      - name: Diff whitespace and credential scan
+        id: diff-scan
+        if: always()
+        run: |
+          git fetch origin "$BASE_REF"
+          BASE_SHA=$(git merge-base "origin/$BASE_REF" "$TARGET_SHA")
+          echo "Diffing against the actual PR base: $BASE_SHA (origin/$BASE_REF)"
+          git diff --check "$BASE_SHA" "$TARGET_SHA"
+          if git diff --unified=0 "$BASE_SHA" "$TARGET_SHA" | grep -nE '(sk-thirdeye-[A-Za-z0-9]{8,}|sk-(proj|ant)-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,})'; then
+            echo "::error::A credential-shaped string appears in this diff."
+            exit 1
+          fi
+      - name: Verify runtime and lease security invariants
+        id: invariants
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const checks = [
+            ['src/worker.ts', /STAGING_DB/, 'Worker must consume the Hyperdrive binding'],
+            ['src/worker.ts', /validateDatabase/, 'Worker must validate the binding before configuring it'],
+            ['src/worker.ts', /could not configure the Hyperdrive database binding/, 'Malformed or changed bindings must produce a safe configuration refusal'],
+            ['src/db/index.ts', /runWithWorkerDatabaseClient/, 'Hyperdrive must use one request-scoped client'],
+            ['src/db/index.ts', /AsyncLocalStorage/, 'The request-scoped client must flow across async database operations'],
+            ['src/worker.ts', /runWithWorkerDatabaseClient/, 'The Worker entrypoint must establish the request-scoped database context'],
+            ['src/db/index.ts', /database binding cannot change after the Worker database client has been initialized/, 'Database target must not change after initialization'],
+            ['src/db/index.ts', /lease_expires_at IS NULL/, 'Legacy in-progress tasks must be recovered during migration'],
+            ['src/db/index.ts', /assertStagingDatabaseName/, 'Worker schema bootstrap must verify the staging database identity'],
+            ['src/db/index.ts', /current_database\(\)/, 'Database identity must be checked before DDL'],
+            ['src/db/index.ts', /try \{\s*await client\.query\('BEGIN'\)/, 'Transaction start must be protected by rollback cleanup'],
+            ['src/agents/tasks.ts', /lease_token = \$5 AND lease_expires_at > clock_timestamp\(\)/, 'Completion/failure must be fenced by wall-clock lease expiry'],
+            ['src/agents/tasks.ts', /attempt = attempt \+ 1/, 'Recovered attempts must be counted as rework'],
+            ['src/agents/job-resolution.ts', /reclaimExpiredTasks\(25, JOB_RESOLUTION_PIPELINE_ID, input\.correlationId\)/, 'Recovery must target the current job correlation'],
+            ['src/agents/job-resolution.ts', /if \(leaseToken != null\)/, 'A stale supplied token must not be ignored during re-claim'],
+            ['tests/dispatcher-restart.test.ts', /then exits/, 'A real process-restart recovery test must exist'],
+            ['wrangler.worker.jsonc', /"name": "thirdeye-ai-staging"/, 'Wrangler must target the dedicated staging Worker'],
+            ['wrangler.worker.jsonc', /"binding": "STAGING_DB"/, 'Wrangler must bind the staging Hyperdrive resource'],
+            ['wrangler.worker.jsonc', /"compatibility_flags": \["nodejs_compat"\]/, 'Workers must enable Node.js compatibility for pg'],
+          ];
+          const failures = [];
+          for (const [file, pattern, message] of checks) {
+            if (!pattern.test(readFileSync(file, 'utf8'))) failures.push(file + ': ' + message);
+          }
+          if (/^\s*(?:await\s+)?client\.end\(/m.test(readFileSync('src/db/index.ts', 'utf8'))) failures.push('Hyperdrive request clients must be cleaned up by the Worker invocation, not client.end()');
+          if (failures.length) {
+            console.error(failures.join('\n'));
+            process.exit(1);
+          }
+          console.log('All ' + checks.length + ' security invariants passed.');
+          NODE
+      - name: Check reviewer App credentials
+        id: app-credentials
+        env:
+          SENTINEL_APP_ID: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
+          SENTINEL_APP_KEY: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$SENTINEL_APP_ID" ] && [ -n "$SENTINEL_APP_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::THIRDEYE_SENTINEL_APP_ID / THIRDEYE_SENTINEL_APP_PRIVATE_KEY are not configured; the exact-SHA independent SENTINEL check run will not be published on this run."
+          fi
+      - id: app-token
+        if: steps.app-credentials.outputs.available == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.THIRDEYE_SENTINEL_APP_ID }}
+          private-key: ${{ secrets.THIRDEYE_SENTINEL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: thirdeye-ai
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: write
+      - name: Publish exact-SHA SENTINEL check
+        if: always() && steps.app-credentials.outputs.available == 'true'
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          DEPENDENCY_GATE_OUTCOME: ${{ steps.dependency-gate.outcome }}
+          DEPENDENCY_DELTA: ${{ steps.dependency-gate.outputs.delta }}
+          AUDIT_SUMMARY: ${{ steps.audit-summary.outputs.summary }}
+          DIFF_OUTCOME: ${{ steps.diff-scan.outcome }}
+          INVARIANTS_OUTCOME: ${{ steps.invariants.outcome }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const currentSha = pr.data.head.sha;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              dependency_audit: process.env.DEPENDENCY_GATE_OUTCOME,
+              diff_and_secret_scan: process.env.DIFF_OUTCOME,
+              security_invariants: process.env.INVARIANTS_OUTCOME,
+            };
+            const current = currentSha === targetSha;
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const conclusion = !current ? 'cancelled' : passed ? 'success' : 'failure';
+            const summary = [
+              'Reviewed target SHA: ' + targetSha,
+              'Live PR head SHA: ' + currentSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              process.env.AUDIT_SUMMARY || 'No dependency audit report was produced.',
+              process.env.DEPENDENCY_DELTA || 'Dependency delta was not evaluated.',
+              '',
+              current ? 'The reviewed SHA is still the current PR head.' : 'This result is stale because the PR head moved during review.',
+            ].join('\n');
+            await github.rest.checks.create({
+              owner, repo,
+              name: 'thirdeye-sentinel / security-review',
+              head_sha: targetSha,
+              status: 'completed',
+              conclusion,
+              output: { title: 'SENTINEL security review ' + conclusion, summary },
+            });

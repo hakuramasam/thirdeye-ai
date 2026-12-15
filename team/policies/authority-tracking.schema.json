@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thirdeyeai.fs.kg/schemas/authority-tracking.schema.json",
+  "title": "Authority evaluation record",
+  "description": "One record per authority evaluation run, produced by team/workflows/authority-evaluation.workflow.json. Until the persistence PR exists, the authoritative copy lives in the task or pull request that carries it. In observe-only mode a record is advisory evidence and never creates, extends, or activates a permission. See team/policies/autonomous-authority-control-plane.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "record_id",
+    "created_at",
+    "updated_at",
+    "mode",
+    "capability",
+    "capability_class",
+    "requested_by",
+    "status",
+    "policy_basis",
+    "evidence",
+    "gates"
+  ],
+  "properties": {
+    "record_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Stable identifier for this evaluation. Superseded records are never rewritten; corrections cite this id in a new record."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "mode": {
+      "type": "string",
+      "const": "observe-only",
+      "description": "The control plane is observe-only until the enforcement PR lands; the const keeps historical records honest if the mode later widens."
+    },
+    "capability": {
+      "type": "string",
+      "enum": [
+        "production_deploy",
+        "merge_to_main",
+        "financial_capability",
+        "production_secret_access",
+        "permission_change",
+        "schema_change",
+        "data_deletion",
+        "public_statement",
+        "repo_write_grant",
+        "dispatch_approval",
+        "other_escalation"
+      ]
+    },
+    "capability_class": {
+      "type": "string",
+      "enum": ["owner_only", "delegated"],
+      "description": "owner_only maps to the must-escalate list in team/policies/authority.md; delegated decisions are recorded only when durable evidence is wanted."
+    },
+    "requested_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Agent unit id (team/organization.json) or 'founder'."
+    },
+    "orchestrated_by": {
+      "type": "string",
+      "default": "tdt_hermes",
+      "description": "Agent unit id orchestrating the evaluation; must differ from requested_by's reviewer and never approves its own escalation."
+    },
+    "correlation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": { "type": "string" },
+        "pipeline_id": { "type": "string" },
+        "correlation_id": { "type": "string" },
+        "pr_number": { "type": "integer", "minimum": 1 },
+        "issue_number": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "requested",
+        "in_evaluation",
+        "approved",
+        "denied",
+        "granted_observe_only",
+        "expired",
+        "revoked"
+      ]
+    },
+    "policy_basis": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      },
+      "description": "Policy files governing this evaluation, e.g. team/policies/authority.md plus the control plane, and the staging evidence gate while it is ACTIVE."
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "reference", "captured_at"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ci_run",
+              "test_suite",
+              "code_review",
+              "independent_check_run",
+              "staging_execution",
+              "audit_entry",
+              "other"
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "description": "Resolvable URL or path:line a human can open."
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{7,40}$",
+            "description": "Exact commit SHA the evidence proves, when the evidence is commit-bound."
+          },
+          "captured_at": { "type": "string", "format": "date-time" },
+          "note": { "type": "string" }
+        }
+      },
+      "description": "Technical evidence only. A passing CI run advances the exact-SHA technical gate; it never proves financial acceptance, production readiness, or permission correctness."
+    },
+    "not_proven": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "What the evidence bundle explicitly does not prove; required by the workflow's evidence gate."
+    },
+    "independent_review": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["reviewer", "verdict", "reviewed_at"],
+      "properties": {
+        "reviewer": { "type": "string", "minLength": 1 },
+        "verdict": {
+          "type": "string",
+          "enum": ["no_finding", "findings", "rejected"]
+        },
+        "not_requester": { "type": "boolean", "const": true },
+        "references": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["severity", "status"],
+            "properties": {
+              "severity": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
+              "status": { "type": "string", "minLength": 1 },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "reviewed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "owner_decision": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["decision", "decided_by", "decided_at", "citation"],
+      "properties": {
+        "decision": { "type": "string", "enum": ["approved", "denied"] },
+        "decided_by": { "type": "string", "const": "founder" },
+        "decided_at": { "type": "string", "format": "date-time" },
+        "citation": {
+          "type": "string",
+          "description": "Quotable location of the owner's decision: issue or PR comment URL, task note reference."
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "gates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "required", "satisfied"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "required": { "type": "boolean" },
+          "satisfied": { "type": "boolean" },
+          "evidence_ref": {
+            "type": "string",
+            "description": "record_id of evidence, or reference of the evidence item that satisfies this gate."
+          }
+        }
+      },
+      "description": "A grant may be issued only when every gate with required=true has satisfied=true and a cited evidence reference."
+    },
+    "grant": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["issued", "scope"],
+      "properties": {
+        "issued": { "type": "boolean" },
+        "scope": { "type": "string", "minLength": 1 },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "constraints": { "type": "array", "items": { "type": "string" } },
+        "advisory_only": {
+          "type": "boolean",
+          "const": true,
+          "description": "Always true in observe-only mode: the recorded grant creates no runtime permission."
+        }
+      }
+    },
+    "revocation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["revoked_at", "revoked_by", "reason"],
+      "properties": {
+        "revoked_at": { "type": "string", "format": "date-time" },
+        "revoked_by": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "capability_class": { "const": "owner_only" } }
+      },
+      "then": {
+        "required": ["owner_decision"],
+        "properties": {
+          "owner_decision": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "revoked" } }
+      },
+      "then": {
+        "required": ["revocation"],
+        "properties": {
+          "revocation": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "grant": {
+            "type": "object",
+            "properties": { "issued": { "const": true } },
+            "required": ["issued"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "not": {
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "required": { "const": true },
+                  "satisfied": { "const": false }
+                },
+                "required": ["required", "satisfied"]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

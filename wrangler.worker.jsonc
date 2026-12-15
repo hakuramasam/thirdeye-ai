@@ -1,13 +1,21 @@
 {
-  // Cloudflare Worker (the Hono API and public HTML pages).
-  // Deployed with: npx wrangler deploy --config wrangler.worker.jsonc
+  // Staging Worker entrypoint. STAGING_DB is the existing staging-only Hyperdrive config.
+  // Deployed manually only after staging verification and explicit release approval.
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "thirdeye-ai",
-  "main": "src/app.ts",
+  "name": "thirdeye-ai-staging",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-11-23",
-  "previews": {},
+  "compatibility_flags": ["nodejs_compat"],
+  "hyperdrive": [
+    {
+      "binding": "STAGING_DB",
+      "id": "422397ae2929427c87ad5f9a49d65f2d"
+    }
+  ],
   // www.thirdeyeai.fs.kg is the canonical public address. Pages proxies to this Worker, so the Host
   // the Worker sees is always the workers.dev name; pinning the real one is what lets SIWE ask the
-  // wallet to sign for www.thirdeyeai.fs.kg instead of an address no visitor recognises.
-  "vars": { "SIWE_ALLOWED_DOMAINS": "www.thirdeyeai.fs.kg" }
+  // wallet to sign for www.thirdeyeai.fs.kg instead of an address no visitor recognises. It only
+  // leads when a pinned forwarded host actually arrives, so direct workers.dev access is unchanged.
+  "vars": { "SIWE_ALLOWED_DOMAINS": "www.thirdeyeai.fs.kg" },
+  "previews": {}
 }

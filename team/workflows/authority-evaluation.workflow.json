@@ -1,0 +1,113 @@
+{
+  "id": "authority-evaluation",
+  "version": 1,
+  "mode": "observe-only",
+  "summary": "How an authority escalation is evaluated, reviewed, decided, and recorded. Runs before any delegation, write grant, merge, deploy, secret access, or financial capability, per team/policies/authority.md and team/policies/autonomous-authority-control-plane.md. Every evaluation produces one record valid against team/policies/authority-tracking.schema.json. In observe-only mode records are advisory evidence, not runtime enforcement: no permission is created, extended, or activated by completing this workflow.",
+  "policy_inputs": [
+    "team/policies/authority.md",
+    "team/policies/autonomous-authority-control-plane.md",
+    "team/policies/staging-evidence-gate.md"
+  ],
+  "schema": "team/policies/authority-tracking.schema.json",
+  "steps": [
+    {
+      "n": 1,
+      "id": "capture_request",
+      "owner": "tdt_hermes",
+      "title": "Capture the escalation request",
+      "does": "Record who requests what capability, for which task or job, and why the frame in authority.md routes it through escalation instead of ordinary autonomy.",
+      "consumes": [],
+      "produces": "capability_request",
+      "gate": "The request names one capability, one requester, one task, and one reason; requests without a named task are refused.",
+      "example": "tdt_agent-engineer requests a production deploy of the staging Worker after PR #151 merges; the task is the staging evidence chain.",
+      "parallel_with": []
+    },
+    {
+      "n": 2,
+      "id": "classify_capability",
+      "owner": "tdt_hermes",
+      "title": "Classify the capability against the frame",
+      "does": "Map the request to a capability class using authority.md: anything that moves money, touches production, changes permissions or schema, or deletes data is owner_only; everything else stays inside the frame and is only recorded if the agent wants it durable.",
+      "consumes": ["capability_request"],
+      "produces": "capability_classification",
+      "gate": "Exactly one class is assigned, and every owner_only class cites the authority.md escalation line that forces it.",
+      "example": "Production deploy is owner_only, forced by 'Merging to main and deploying to production. A green CI run and Sam's word decide that, not HERMES.'",
+      "parallel_with": []
+    },
+    {
+      "n": 3,
+      "id": "assemble_evidence",
+      "owner": "tdt_hermes",
+      "title": "Assemble the exact-SHA evidence bundle",
+      "does": "Collect CI runs, test suites, independent check runs, review artifacts, and staging executions, each bound to the exact commit it proves, and state explicitly what the evidence does not prove.",
+      "consumes": ["capability_classification"],
+      "produces": "evidence_bundle",
+      "gate": "Every evidence item carries a resolvable reference and a commit SHA; a passing CI run is recorded as technical evidence only, never as financial acceptance, production readiness, or permission correctness.",
+      "example": "verify run 555/555 at 9b297d1, thirdeye-sentinel / security-review success at 9b297d1, wrangler dry-run output; not proven: staging chain execution, production behaviour.",
+      "parallel_with": []
+    },
+    {
+      "n": 4,
+      "id": "independent_review",
+      "owner": "tdt_qa",
+      "title": "Independent review of the evidence bundle",
+      "does": "A reviewer that is neither the requester nor the HERMES orchestrating the evaluation examines the bundle and returns a verdict with references, marking every unmet expectation as a finding.",
+      "consumes": ["evidence_bundle"],
+      "produces": "review_verdict",
+      "gate": "reviewer differs from requester and from HERMES; the verdict cites artifacts, not prose; tdt_sentinel is the reviewer for security- or money-adjacent capabilities.",
+      "example": "tdt_sentinel reviews the deploy evidence, confirms the exact-SHA checks and flags that the staging evidence gate is still ACTIVE.",
+      "parallel_with": []
+    },
+    {
+      "n": 5,
+      "id": "owner_decision",
+      "owner": "founder",
+      "title": "Owner decision for owner_only capabilities",
+      "does": "The owner approves or denies. For every owner_only capability this step is mandatory; no agent, workflow, automation, or CI check substitutes for it.",
+      "consumes": ["review_verdict", "evidence_bundle"],
+      "produces": "owner_decision",
+      "gate": "Required when capability_class is owner_only; recorded by or explicitly attributed to the owner with a quotable location (issue, PR comment, task note); HERMES may not infer approval from prose that was not addressed to this evaluation.",
+      "example": "Sam comments approval on the deployment issue; HERMES cites that comment, not a verbal summary.",
+      "parallel_with": []
+    },
+    {
+      "n": 6,
+      "id": "write_record",
+      "owner": "tdt_hermes",
+      "title": "Write and validate the authority record",
+      "does": "Compose one JSON record covering request, classification, evidence, review, owner decision, and gates, and validate it against team/policies/authority-tracking.schema.json before it counts.",
+      "consumes": ["capability_request", "capability_classification", "evidence_bundle", "review_verdict", "owner_decision"],
+      "produces": "authority_record",
+      "gate": "The record validates against the schema; every required gate has a satisfied flag with a cited evidence reference; an invalid record fails this workflow.",
+      "example": "Record with record_id, evidence SHAs, sentinel verdict reference, owner decision citation, and the observe-only mode flag.",
+      "parallel_with": []
+    },
+    {
+      "n": 7,
+      "id": "grant_or_close",
+      "owner": "tdt_hermes",
+      "title": "Issue the grant or close the evaluation",
+      "does": "If every required gate is satisfied and the owner decision (where required) is recorded, record the grant with scope and expiry; otherwise record the denial or the open findings and stop.",
+      "consumes": ["authority_record"],
+      "produces": "grant_or_denial",
+      "gate": "HERMES may not issue a grant whose required gates are missing or unsatisfied, may not issue any grant in observe-only mode beyond recording it as advisory, and may never approve its own escalation or act as its own independent reviewer.",
+      "example": "In observe-only mode the deploy grant is recorded as advisory; the deploy itself still waits for the owner's manual action.",
+      "parallel_with": []
+    },
+    {
+      "n": 8,
+      "id": "verify_and_revoke",
+      "owner": "tdt_sentinel",
+      "title": "Verify the grant in use and record revocation",
+      "does": "After a grant is recorded, confirm the granted action stayed inside its scope and expiry; record expiry, revocation, or scope violation in the same record.",
+      "consumes": ["grant_or_denial"],
+      "produces": "revocation_or_expiry_record",
+      "gate": "Every grant carries an expiry; the owner may revoke at any time; a scope violation is recorded as a revocation with reason and referenced in the next evaluation that touches the same capability.",
+      "example": "The staging deploy grant expires unused; the record is closed as expired, not deleted.",
+      "parallel_with": []
+    }
+  ],
+  "mode_notes": {
+    "observe-only": "Records produced by this workflow are advisory evidence until an implementation PR adds the evaluator, persistence, enforcement hooks, negative tests, audit integration, and revocation path, and that PR passes independent review and owner approval. Completing this workflow never creates, extends, or activates a permission. Violations of authority.md or the staging evidence gate are refused under those policies regardless of any record."
+  }
+}

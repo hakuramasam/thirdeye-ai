@@ -20,11 +20,11 @@
  * build is a real limitation of the document's shape, not a claim that build is sequential.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import jobResolutionWorkflow from '../../team/workflows/job-resolution.workflow.json' with { type: 'json' }
 
 import { query, one, tx } from '../db/index.js'
-import { createTask, claimTask, failTask, type AgentTaskRow } from './tasks.js'
+import { createTask, claimTask, failTask, reclaimExpiredTasks, DEFAULT_TASK_LEASE_MS, type AgentTaskRow } from './tasks.js'
 import { runAgent, type AgentRow, type RunnerDeps } from './runner.js'
 import type { UserRow } from '../lib/types.js'
 
@@ -281,7 +281,7 @@ export async function openJob(input: OpenJobInput): Promise<{ task: AgentTaskRow
  * a row whose stage is not the job's frontier is refused, so neither a caller nor a model can
  * jump to `release` because it feels finished.
  */
-export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string): Promise<AdvanceResult> {
+export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?: string, leaseToken?: string): Promise<AdvanceResult> {
   return tx(async (q) => {
     const targetResult = await q(
       `SELECT * FROM agent_tasks WHERE id = $1 FOR UPDATE`,
@@ -322,19 +322,30 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
 
     const accountableOwner = ownerAgentId ?? stage.owner
     let current = row
+    let activeLeaseToken = leaseToken ?? null
     if (current.status === 'queued' || current.status === 'blocked') {
+      if (leaseToken != null) {
+        throw new StageOrderError('not_in_progress', `task ${current.id} was requeued; a stale worker lease cannot claim it again`)
+      }
+      activeLeaseToken = randomBytes(24).toString('hex')
       const claimed = await q(
         `UPDATE agent_tasks
             SET status = 'in_progress', owner_agent_id = $2,
+                lease_token = $3, lease_expires_at = clock_timestamp() + ($4::bigint * interval '1 millisecond'),
+                claim_generation = claim_generation + 1,
                 started_at = COALESCE(started_at, now()), updated_at = now()
           WHERE id = $1 AND status IN ('queued','blocked')
           RETURNING *`,
-        [current.id, accountableOwner]
+        [current.id, accountableOwner, activeLeaseToken, DEFAULT_TASK_LEASE_MS]
       )
       if (!claimed.rows[0]) throw new StageOrderError('claim_lost', `task ${current.id} was claimed by another worker`)
       current = claimed.rows[0] as AgentTaskRow
-    } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner) {
-      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under owner "${accountableOwner}"`)
+    // Never compare lease expiry against the Worker clock. PostgreSQL checks clock_timestamp()
+    // in the completion UPDATE after any row-lock wait, so clock skew cannot grant or reject authority.
+    } else if (current.status !== 'in_progress' || current.owner_agent_id !== accountableOwner
+      || !activeLeaseToken || current.lease_token !== activeLeaseToken
+      || !current.lease_expires_at) {
+      throw new StageOrderError('not_in_progress', `task ${current.id} is not in progress under the supplied live owner lease`)
     }
 
     const outputRecord = output && typeof output === 'object' ? output as Record<string, any> : {}
@@ -349,10 +360,12 @@ export async function advanceJob(taskId: string, output?: unknown, ownerAgentId?
       `UPDATE agent_tasks
           SET status = 'completed', result = $2::jsonb,
               artifacts = COALESCE($3::jsonb, artifacts),
+              lease_token = NULL, lease_expires_at = NULL,
               completed_at = now(), updated_at = now()
         WHERE id = $1 AND status = 'in_progress' AND owner_agent_id = $4
+          AND lease_token = $5 AND lease_expires_at > clock_timestamp()
         RETURNING *`,
-      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner]
+      [current.id, JSON.stringify(completedResult), artifactRefs, accountableOwner, activeLeaseToken]
     )
     if (!done.rows[0]) throw new StageOrderError('not_in_progress', `task ${current.id} could not be completed by its claimed owner`)
     const completed = done.rows[0] as AgentTaskRow
@@ -395,6 +408,8 @@ export async function dispatchJob(
   user: UserRow,
   deps: RunnerDeps = {}
 ): Promise<WalkResult> {
+  // Recover only expired leases in this workflow before deciding whether its frontier is in flight.
+  await reclaimExpiredTasks(25, JOB_RESOLUTION_PIPELINE_ID, input.correlationId)
   let existingRows = await readJob(input.correlationId)
   let cursor: AgentTaskRow
   if (existingRows.length === 0) {
@@ -463,7 +478,7 @@ export async function dispatchJob(
     })
 
     if (result.status !== 'success') {
-      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed')
+      await failTask(claimed.id, agent.id, result.error ?? 'agent run failed', claimed.lease_token!)
       rows[rows.length - 1] = (await one(`SELECT * FROM agent_tasks WHERE id = $1`, [claimed.id])) as AgentTaskRow
       return { correlationId: input.correlationId, stages, rows, completed: false }
     }
@@ -471,7 +486,8 @@ export async function dispatchJob(
     const advanced = await advanceJob(
       claimed.id,
       { runId: result.runId, artifact: result.artifact ?? null, output: result.output },
-      agent.id
+      agent.id,
+      claimed.lease_token ?? undefined
     )
     rows[rows.length - 1] = advanced.completed
     if (!advanced.next) return { correlationId: input.correlationId, stages, rows, completed: true }

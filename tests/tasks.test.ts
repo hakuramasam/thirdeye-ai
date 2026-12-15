@@ -17,6 +17,8 @@ const {
   newTaskId,
   TaskConflictError,
   claimNextTask,
+  renewTaskLease,
+  reclaimExpiredTasks,
 } = await import('../src/agents/tasks.js')
 
 /**
@@ -31,6 +33,12 @@ describe('PH2-004 durable task spine', () => {
   const correlationId = `corr_tasks_${randomUUID()}`
   const pipelineId = `pipe_tasks_${randomUUID()}`
   const created: string[] = []
+
+  async function leaseFor(id: string): Promise<string> {
+    const row = await one('SELECT lease_token FROM agent_tasks WHERE id = $1', [id]) as { lease_token: string | null } | null
+    assert.ok(row?.lease_token, 'claimed task must have a lease token')
+    return row.lease_token!
+  }
 
   async function make(overrides: Record<string, unknown> = {}) {
     const row = await createTask({
@@ -49,8 +57,8 @@ describe('PH2-004 durable task spine', () => {
   })
 
   after(async () => {
-    await query(`DELETE FROM agent_tasks WHERE correlation_id = $1`, [correlationId])
-    const left = (await one(`SELECT count(*)::int AS n FROM agent_tasks WHERE correlation_id = $1`, [correlationId])) as { n: number }
+    await query(`DELETE FROM agent_tasks WHERE correlation_id = $1 OR id = ANY($2::text[])`, [correlationId, created])
+    const left = (await one(`SELECT count(*)::int AS n FROM agent_tasks WHERE correlation_id = $1 OR id = ANY($2::text[])`, [correlationId, created])) as { n: number }
     assert.equal(left.n, 0, 'the test should clean up after itself')
   })
 
@@ -105,7 +113,7 @@ describe('PH2-004 durable task spine', () => {
   it('completes an in_progress task and stores the result', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 })
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass', tests: 12 }, await leaseFor(task.id))
     assert.equal(done.status, 'completed')
     assert.deepEqual(done.result, { verdict: 'pass', tests: 12 })
     assert.ok(done.completed_at, 'completion must stamp completed_at')
@@ -118,7 +126,7 @@ describe('PH2-004 durable task spine', () => {
   it('refuses to complete a queued task', async () => {
     const task = await make()
     await assert.rejects(
-      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }),
+      () => completeTask(task.id, 'agent_qa', { verdict: 'pass' }, 'invalid-lease'),
       (err: any) => {
         assert.ok(err instanceof TaskConflictError)
         assert.equal(err.code, 'not_in_progress')
@@ -135,7 +143,7 @@ describe('PH2-004 durable task spine', () => {
   it('records a failure and increments the attempt counter', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12')
+    const failed = await failTask(task.id, 'agent_qa', 'focused suite failed: 2 of 12', await leaseFor(task.id))
     assert.equal(failed.status, 'failed')
     assert.equal(failed.error, 'focused suite failed: 2 of 12')
     assert.equal(failed.attempt, 2, 'a failed attempt must be counted as rework')
@@ -188,23 +196,23 @@ describe('PH2-004 durable task spine', () => {
   it('persists artifact references when completing a task', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
-    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, ['art_result_1', 'art_result_2'])
+    const done = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(task.id), ['art_result_1', 'art_result_2'])
     assert.deepEqual(done.artifacts, ['art_result_1', 'art_result_2'])
   })
 
   it('only fails a task after it has been claimed, and cannot fail it twice', async () => {
     const task = await make()
     await assert.rejects(
-      () => failTask(task.id, 'agent_qa', 'must not fail queued work'),
+      () => failTask(task.id, 'agent_qa', 'must not fail queued work', 'invalid-lease'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const untouched = await one('SELECT status, attempt FROM agent_tasks WHERE id = $1', [task.id]) as any
     assert.equal(untouched.status, 'queued')
     assert.equal(untouched.attempt, 1)
     await claimTask(task.id, 'agent_qa')
-    await failTask(task.id, 'agent_qa', 'first attempt failed')
+    await failTask(task.id, 'agent_qa', 'first attempt failed', await leaseFor(task.id))
     await assert.rejects(
-      () => failTask(task.id, 'agent_qa', 'duplicate failure'),
+      () => failTask(task.id, 'agent_qa', 'duplicate failure', 'expired-lease'),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const failed = await one('SELECT status, attempt, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -237,6 +245,91 @@ describe('PH2-004 durable task spine', () => {
     ))
   })
 
+  it('reclaims expired leases and rejects stale workers with fencing tokens', async () => {
+    const task = await make()
+    const unrelated = await make({ pipelineId: `pipe_unrelated_${randomUUID()}` })
+    const otherJob = await make({ correlationId: `corr_other_job_${randomUUID()}` })
+    const unrelatedClaim = await claimTask(unrelated.id, 'agent_backend')
+    const otherJobClaim = await claimTask(otherJob.id, 'agent_architect')
+    assert.ok(otherJobClaim?.lease_token)
+    await query(`UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`, [otherJob.id])
+    assert.ok(unrelatedClaim?.lease_token)
+    await query(`UPDATE agent_tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [unrelated.id])
+    const first = await claimTask(task.id, 'agent_qa')
+    assert.ok(first?.lease_token)
+    assert.equal(first!.claim_generation, 1)
+
+    await query(
+      `UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`,
+      [task.id]
+    )
+    // Prove the SQL lease fence rejects the matching owner/token while the row is still in_progress.
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_qa', { verdict: 'expired lease' }, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await assert.rejects(
+      () => failTask(task.id, 'agent_qa', 'expired lease', first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const reclaimed = await reclaimExpiredTasks(10, pipelineId, correlationId)
+    assert.ok(reclaimed.some((row) => row.id === task.id))
+    assert.ok(!reclaimed.some((row) => row.id === unrelated.id), 'pipeline-scoped recovery must not reclaim unrelated work')
+    assert.ok(!reclaimed.some((row) => row.id === otherJob.id), 'job-scoped recovery must not reclaim another correlation in the same pipeline')
+    const unrelatedStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [unrelated.id]) as any
+    const otherJobStillActive = await one(`SELECT status FROM agent_tasks WHERE id = $1`, [otherJob.id]) as any
+    assert.equal(unrelatedStillActive.status, 'in_progress')
+    assert.equal(otherJobStillActive.status, 'in_progress')
+    const queued = await one(
+      `SELECT status, owner_agent_id, lease_token, lease_expires_at, attempt, error FROM agent_tasks WHERE id = $1`,
+      [task.id]
+    ) as any
+    assert.equal(queued.status, 'queued')
+    assert.equal(queued.owner_agent_id, null)
+    assert.equal(queued.lease_token, null)
+    assert.equal(queued.lease_expires_at, null)
+    assert.equal(queued.attempt, 2, 'an expired execution must be counted as rework')
+    assert.match(queued.error, /Lease expired/)
+
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_qa', { verdict: 'stale' }, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+
+    const second = await claimTask(task.id, 'agent_backend')
+    assert.ok(second?.lease_token)
+    assert.notEqual(second!.lease_token, first!.lease_token)
+    assert.equal(second!.claim_generation, 2)
+    assert.equal(second!.attempt, 2)
+    await assert.rejects(
+      () => completeTask(task.id, 'agent_backend', { verdict: 'stale token' }, first!.lease_token!),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    const done = await completeTask(task.id, 'agent_backend', { verdict: 'recovered' }, second!.lease_token!)
+    assert.equal(done.status, 'completed')
+    assert.equal(done.claim_generation, 2)
+    assert.equal(done.lease_token, null)
+  })
+
+  it('renews only the current unexpired lease', async () => {
+    const task = await make()
+    const claimed = await claimTask(task.id, 'agent_qa')
+    assert.ok(claimed?.lease_token)
+    // Renew from now() with a window longer than the claim's default 10-minute lease, so the
+    // renewed expiry must land strictly after the claimed one.
+    const renewed = await renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 900_000)
+    assert.ok(new Date(renewed.lease_expires_at as any).getTime() > new Date(claimed!.lease_expires_at as any).getTime())
+    await assert.rejects(
+      () => renewTaskLease(task.id, 'agent_backend', claimed!.lease_token!, 120_000),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+    await query(`UPDATE agent_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`, [task.id])
+    await assert.rejects(
+      () => renewTaskLease(task.id, 'agent_qa', claimed!.lease_token!, 120_000),
+      (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
+    )
+  })
+
   it('lets concurrent queue workers claim different rows without double-claiming', async () => {
     // Earlier tests intentionally leave queued tasks in the suite pipeline. Keep this race
     // fixture on its own pipeline so workers can only claim these two rows.
@@ -261,12 +354,13 @@ describe('PH2-004 durable task spine', () => {
   it('refuses completion and failure from anyone other than the claimed owner', async () => {
     const task = await make()
     await claimTask(task.id, 'agent_qa')
+    const ownerLease = await leaseFor(task.id)
     await assert.rejects(
-      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }),
+      () => completeTask(task.id, 'agent_backend', { verdict: 'forged' }, ownerLease),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     await assert.rejects(
-      () => failTask(task.id, 'agent_backend', 'forged failure'),
+      () => failTask(task.id, 'agent_backend', 'forged failure', ownerLease),
       (err: any) => err instanceof TaskConflictError && err.code === 'not_in_progress'
     )
     const unchanged = await one('SELECT status, owner_agent_id, result, error FROM agent_tasks WHERE id = $1', [task.id]) as any
@@ -274,7 +368,7 @@ describe('PH2-004 durable task spine', () => {
     assert.equal(unchanged.owner_agent_id, 'agent_qa')
     assert.equal(unchanged.result, null)
     assert.equal(unchanged.error, null)
-    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' })
+    const completed = await completeTask(task.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(task.id))
     assert.equal(completed.status, 'completed')
   })
 
@@ -283,7 +377,7 @@ describe('PH2-004 durable task spine', () => {
     const input = { id, correlationId, title: 'replay after completion', instruction: 'immutable request', pipelineId }
     const created = await createTask(input)
     await claimTask(created.id, 'agent_qa')
-    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, ['art_completed_output'])
+    await completeTask(created.id, 'agent_qa', { verdict: 'pass' }, await leaseFor(created.id), ['art_completed_output'])
     const replay = await createTask(input)
     assert.equal(replay.id, created.id)
     assert.equal(replay.status, 'completed')

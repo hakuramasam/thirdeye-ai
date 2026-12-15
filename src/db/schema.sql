@@ -658,7 +658,15 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz,
   started_at     timestamptz,                            -- first claim, not every claim
-  completed_at   timestamptz
+  completed_at   timestamptz,
+  lease_token    text,
+  lease_expires_at timestamptz,
+  claim_generation integer NOT NULL DEFAULT 0
 );
+-- Additive guards also upgrade databases created before task leases existed.
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_token text;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS claim_generation integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease_expiry ON agent_tasks(status, lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_pipeline_status ON agent_tasks(pipeline_id, status);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_correlation ON agent_tasks(correlation_id);
