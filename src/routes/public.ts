@@ -7,10 +7,12 @@ import { WHITEPAPER } from './whitepaper.js'
  * Public pages.
  *
  * Rendered on the server rather than added to the SPA so that what is public is decided here, in
- * one place, by what this module chooses to select. Nothing in this file reads a credential, a
- * ledger balance, a key row, a partner term or a security finding: the query surface is limited to
- * a liveness probe and the static changelog data. Private surfaces stay in the authenticated app at
- * `/` and behind master-key routes.
+ * one place, by what this module chooses to select. Nothing in this file reads a credential, a key
+ * row, a partner term or a security finding, and no query it runs returns a user id, a wallet, a
+ * key id or a single ledger entry: the query surface is a liveness probe, the static changelog data,
+ * and aggregate-only counters (day totals, model totals, summed credit movement) that cannot be
+ * attributed to a person. Private surfaces stay in the authenticated app at `/` and behind
+ * master-key routes.
  */
 
 const esc = (s: unknown): string =>
@@ -122,8 +124,153 @@ pre code{background:none;padding:0}
 .muted{color:var(--muted)}
 footer{border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;padding:18px 0 40px}
 .tw{overflow-x:auto}.tw table{margin:0}
-@media(max-width:520px){h1{font-size:24px}nav{gap:4px 14px}}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:18px 0 6px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kpi .k{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.kpi .v{font-family:"Inter Tight",Inter,sans-serif;font-size:24px;font-weight:600;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+.kpi .s{font-size:11.5px;color:var(--muted);margin-top:2px}
+.chart{margin:14px 0 4px}
+.chart svg{width:100%;height:auto;display:block;background:#0b0b0b;border:1px solid var(--line);border-radius:10px}
+.chart figcaption{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px;font-size:12px;color:var(--muted)}
+.key{display:inline-flex;align-items:center;gap:6px}
+.key i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.weights{margin:12px 0 4px;display:grid;gap:9px}
+.wrow{display:grid;grid-template-columns:minmax(120px,1.4fr) minmax(80px,3fr) 52px;gap:10px;align-items:center;font-size:13px}
+.wlab{display:flex;flex-direction:column;line-height:1.25;min-width:0}
+.wlab span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wlab .muted{font-size:11px}
+.wbar{height:7px;background:#1b1b1b;border-radius:99px;overflow:hidden}
+.wbar i{display:block;height:100%;background:linear-gradient(90deg,#F9F9F9,#9a9a9a);border-radius:99px}
+.wpct{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+.empty{border:1px dashed var(--line);border-radius:10px;padding:18px;color:var(--muted);font-size:13px;margin:12px 0}
+details.data{margin:10px 0 0;font-size:13px}
+details.data summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+@media(max-width:520px){h1{font-size:24px}nav{gap:4px 14px}
+  .wrow{grid-template-columns:minmax(90px,1.2fr) minmax(60px,2fr) 44px;font-size:12px}
+  .chart figcaption{gap:10px}}
 `
+
+
+/* ---- Status charts --------------------------------------------------------
+ * Drawn on the server as inline SVG. The page carries no client JavaScript and no chart library, so
+ * there is nothing here that can fail to load, shift the layout late, or make a third-party request
+ * from a page whose job is to state facts. Every chart also ships the numbers it was drawn from, in
+ * a disclosure, so the picture is never the only way to read the value.
+ */
+
+const CH_W = 760
+const CH_H = 168
+const CH_L = 44
+const CH_B = 22
+const CH_T = 12
+
+/** Zero-filled UTC day keys, oldest first: a quiet day is a gap in the data, not a gap in the axis. */
+function dayKeys(n: number): string[] {
+  const out: string[] = []
+  const now = Date.now()
+  for (let i = n - 1; i >= 0; i--) out.push(new Date(now - i * 86_400_000).toISOString().slice(0, 10))
+  return out
+}
+
+function compact(n: number): string {
+  const v = Math.abs(n)
+  if (v >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B`
+  if (v >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`
+  if (v >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}k`
+  return String(Math.round(n))
+}
+
+function usd(micros: number): string {
+  const d = micros / 1e6
+  if (d === 0) return '$0'
+  return `$${d < 10 ? d.toFixed(2) : d.toFixed(0)}`
+}
+
+type ChartSeries = { values: number[]; label: string; stroke: string; fill: string }
+
+function areaChart(days: string[], series: ChartSeries[], ariaLabel: string, fmt: (n: number) => string): string {
+  const n = days.length
+  const innerW = CH_W - CH_L - 10
+  const innerH = CH_H - CH_T - CH_B
+  const max = Math.max(1, ...series.flatMap((x) => x.values))
+  const px = (i: number) => CH_L + (n <= 1 ? innerW / 2 : (i / (n - 1)) * innerW)
+  const py = (v: number) => CH_T + innerH - (v / max) * innerH
+  const base = CH_T + innerH
+
+  const drawn = series
+    .map((x) => {
+      const line = x.values.map((v, i) => `${i === 0 ? 'M' : 'L'}${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ')
+      const area = `${line} L${px(n - 1).toFixed(1)},${base.toFixed(1)} L${px(0).toFixed(1)},${base.toFixed(1)} Z`
+      return `<path d="${area}" fill="${x.fill}"/><path d="${line}" fill="none" stroke="${x.stroke}" stroke-width="1.7" stroke-linejoin="round"/>`
+    })
+    .join('')
+
+  const ticks = [0, 0.5, 1]
+    .map((f) => {
+      const y = py(max * f)
+      return `<line x1="${CH_L}" y1="${y.toFixed(1)}" x2="${CH_W - 10}" y2="${y.toFixed(1)}" stroke="#212121" stroke-width="1"/>` +
+        `<text x="${CH_L - 8}" y="${(y + 3.4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#888888">${fmt(max * f)}</text>`
+    })
+    .join('')
+
+  return `<figure class="chart"><svg viewBox="0 0 ${CH_W} ${CH_H}" role="img" aria-label="${esc(ariaLabel)}">
+${ticks}${drawn}
+<text x="${CH_L}" y="${CH_H - 5}" font-size="9.5" fill="#888888">${esc(days[0] ?? '')}</text>
+<text x="${CH_W - 10}" y="${CH_H - 5}" text-anchor="end" font-size="9.5" fill="#888888">${esc(days[n - 1] ?? '')}</text>
+</svg><figcaption>${series.map((x) => `<span class="key"><i style="background:${x.stroke}"></i>${esc(x.label)}</span>`).join('')}</figcaption></figure>`
+}
+
+/** Credit movement, mirrored around a zero line: what came in above, what was spent below. */
+function flowChart(days: string[], inflow: number[], outflow: number[], ariaLabel: string): string {
+  const n = days.length
+  const innerW = CH_W - CH_L - 10
+  const innerH = CH_H - CH_T - CH_B
+  const max = Math.max(1, ...inflow, ...outflow)
+  const mid = CH_T + innerH / 2
+  const slot = innerW / Math.max(1, n)
+  const bw = Math.max(3, slot * 0.56)
+  const cx = (i: number) => CH_L + (i + 0.5) * slot
+
+  const bars = days
+    .map((_, i) => {
+      const hi = (inflow[i] / max) * (innerH / 2 - 4)
+      const ho = (outflow[i] / max) * (innerH / 2 - 4)
+      return `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${(mid - hi).toFixed(1)}" width="${bw.toFixed(1)}" height="${hi.toFixed(1)}" fill="#F9F9F9" opacity="0.85"/>` +
+        `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${mid.toFixed(1)}" width="${bw.toFixed(1)}" height="${ho.toFixed(1)}" fill="#F5A524" opacity="0.8"/>`
+    })
+    .join('')
+
+  return `<figure class="chart"><svg viewBox="0 0 ${CH_W} ${CH_H}" role="img" aria-label="${esc(ariaLabel)}">
+<line x1="${CH_L}" y1="${mid.toFixed(1)}" x2="${CH_W - 10}" y2="${mid.toFixed(1)}" stroke="#2e2e2e" stroke-width="1"/>
+<text x="${CH_L - 8}" y="${(CH_T + 8).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#888888">${usd(max)}</text>
+<text x="${CH_L - 8}" y="${(CH_H - CH_B).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#888888">-${usd(max)}</text>
+${bars}
+<text x="${CH_L}" y="${CH_H - 5}" font-size="9.5" fill="#888888">${esc(days[0] ?? '')}</text>
+<text x="${CH_W - 10}" y="${CH_H - 5}" text-anchor="end" font-size="9.5" fill="#888888">${esc(days[n - 1] ?? '')}</text>
+</svg><figcaption><span class="key"><i style="background:#F9F9F9"></i>credit in</span><span class="key"><i style="background:#F5A524"></i>spend out</span></figcaption></figure>`
+}
+
+/** Model mix as weighted bars: the share of requests each model carried. */
+function weightBars(rows: { label: string; value: number; sub: string }[], total: number, empty: string): string {
+  if (!rows.length) return `<p class="empty">${esc(empty)}</p>`
+  const body = rows
+    .map((r) => {
+      const pct = total > 0 ? (r.value / total) * 100 : 0
+      return `<div class="wrow"><div class="wlab"><span>${esc(r.label)}</span><span class="muted">${esc(r.sub)}</span></div>` +
+        `<div class="wbar"><i style="width:${pct.toFixed(1)}%"></i></div><div class="wpct">${pct.toFixed(1)}%</div></div>`
+    })
+    .join('')
+  return `<div class="weights">${body}</div>`
+}
+
+/** The numbers behind a chart, so the drawing is never the only record. */
+function dayTable(days: string[], cols: { head: string; values: string[] }[]): string {
+  const head = `<tr><th>Day (UTC)</th>${cols.map((c) => `<th>${esc(c.head)}</th>`).join('')}</tr>`
+  const rows = days
+    .map((d, i) => `<tr><td><code>${esc(d)}</code></td>${cols.map((c) => `<td>${esc(c.values[i] ?? '0')}</td>`).join('')}</tr>`)
+    .join('')
+  return `<details class="data"><summary>Numbers behind this chart</summary><div class="tw"><table><thead>${head}</thead><tbody>${rows}</tbody></table></div></details>`
+}
 
 function layout(title: string, active: string, body: string, path = active): string {
   const links = NAV.map(([href, label]) => `<a href="${href}"${href === active ? ' class="on"' : ''}>${label}</a>`).join('')
@@ -567,6 +714,9 @@ export function registerPublicRoutes(app: SessionApp): void {
    * no open security findings, since those are either private or would be a map for an attacker.
    */
   app.get('/status', async (c) => {
+    const days = dayKeys(14)
+    const zeros = () => days.map(() => 0)
+
     let db = 'unknown'
     try {
       await one('SELECT 1 AS ok')
@@ -574,21 +724,153 @@ export function registerPublicRoutes(app: SessionApp): void {
     } catch {
       db = 'down'
     }
+
+    // Aggregate only. No query below returns a user id, a wallet, a key id or an individual ledger
+    // entry, so nothing on this page can be attributed to a person.
+    const tokIn = zeros()
+    const tokOut = zeros()
+    const reqs = zeros()
+    const latency = zeros()
+    const inflow = zeros()
+    const outflow = zeros()
+    let mix: { label: string; value: number; sub: string }[] = []
+    let accounts = 0
+    let agentCount = 0
+    let catalog = 0
+    let metricsFailed = false
+
+    try {
+      const usage = await query(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS requests,
+                COALESCE(SUM(prompt_tokens), 0)::bigint AS tin,
+                COALESCE(SUM(completion_tokens), 0)::bigint AS tout,
+                COALESCE(AVG(latency_ms), 0)::int AS ms
+           FROM usage_events
+          WHERE created_at >= NOW() - INTERVAL '14 days'
+          GROUP BY 1`
+      )
+      const at = new Map(days.map((d, i) => [d, i]))
+      for (const r of usage.rows) {
+        const i = at.get(String(r.day))
+        if (i === undefined) continue
+        reqs[i] = Number(r.requests)
+        tokIn[i] = Number(r.tin)
+        tokOut[i] = Number(r.tout)
+        latency[i] = Number(r.ms)
+      }
+
+      const flow = await query(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COALESCE(SUM(CASE WHEN amount_usd_micros > 0 THEN amount_usd_micros ELSE 0 END), 0)::bigint AS fin,
+                COALESCE(SUM(CASE WHEN amount_usd_micros < 0 THEN -amount_usd_micros ELSE 0 END), 0)::bigint AS fout
+           FROM ledger
+          WHERE created_at >= NOW() - INTERVAL '14 days'
+          GROUP BY 1`
+      )
+      for (const r of flow.rows) {
+        const i = at.get(String(r.day))
+        if (i === undefined) continue
+        inflow[i] = Number(r.fin)
+        outflow[i] = Number(r.fout)
+      }
+
+      const mixed = await query(
+        `SELECT model, COUNT(*)::int AS requests,
+                COALESCE(SUM(prompt_tokens + completion_tokens), 0)::bigint AS tokens
+           FROM usage_events
+          WHERE created_at >= NOW() - INTERVAL '14 days'
+          GROUP BY 1 ORDER BY requests DESC LIMIT 8`
+      )
+      mix = mixed.rows.map((r) => ({
+        label: String(r.model),
+        value: Number(r.requests),
+        sub: `${compact(Number(r.tokens))} tokens`,
+      }))
+
+      const counts = await query(
+        `SELECT (SELECT COUNT(*) FROM users)::int AS accounts,
+                (SELECT COUNT(*) FROM agents)::int AS agents,
+                (SELECT COUNT(*) FROM models_catalog)::int AS catalog`
+      )
+      const row = counts.rows[0] ?? {}
+      accounts = Number(row.accounts ?? 0)
+      agentCount = Number(row.agents ?? 0)
+      catalog = Number(row.catalog ?? 0)
+    } catch {
+      metricsFailed = true
+    }
+
+    const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+    const totalReq = sum(reqs)
+    const totalIn = sum(tokIn)
+    const totalOut = sum(tokOut)
+    const creditIn = sum(inflow)
+    const creditOut = sum(outflow)
+    const mixTotal = sum(mix.map((m) => m.value))
     const sha = (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'local'
     const changed = CHANGELOG.slice(0, 5)
       .map((e) => `<tr><td><code>${esc(e.sha)}</code></td><td>${esc(e.date)}</td><td>${esc(e.summary)}</td></tr>`)
       .join('')
+
+    const charts = metricsFailed
+      ? `<p class="empty">Live metrics could not be read this minute. The liveness probe above is unaffected, and this section returns on the next load.</p>`
+      : `
+<h2>Gateway throughput</h2>
+<p class="muted">Tokens moved through the gateway per UTC day, split into what was sent in and what came back out. The same axis carries billed and refused calls, so a spike in refused traffic still shows as work the gateway handled.</p>
+${areaChart(
+  days,
+  [
+    { values: tokIn, label: 'input tokens', stroke: '#F9F9F9', fill: 'rgba(249,249,249,0.13)' },
+    { values: tokOut, label: 'output tokens', stroke: '#F5A524', fill: 'rgba(245,165,36,0.12)' },
+  ],
+  `Input and output tokens per day over the last 14 days: ${compact(totalIn)} in and ${compact(totalOut)} out in total.`,
+  compact
+)}
+${dayTable(days, [
+  { head: 'Requests', values: reqs.map((n) => String(n)) },
+  { head: 'Input tokens', values: tokIn.map((n) => String(n)) },
+  { head: 'Output tokens', values: tokOut.map((n) => String(n)) },
+])}
+
+<h2>Credit flow</h2>
+<p class="muted">USDC credit entering the platform against credit spent on inference, per UTC day. This is volume, not margin: it says how much money moved, never what was kept.</p>
+${flowChart(days, inflow, outflow, `Credit in and spend out per day over the last 14 days: ${usd(creditIn)} in and ${usd(creditOut)} out in total.`)}
+${dayTable(days, [
+  { head: 'Credit in', values: inflow.map((n) => usd(n)) },
+  { head: 'Spend out', values: outflow.map((n) => usd(n)) },
+])}
+
+<h2>Model mix</h2>
+<p class="muted">Share of requests each model carried over the window. Weight is request count, so a cheap high-volume model and an expensive low-volume one are not compared on price.</p>
+${weightBars(mix, mixTotal, 'No model has served a request in the last 14 days yet, so there is nothing to weight. The gateway is live and waiting for its first call.')}
+
+<h2>Latency</h2>
+<p class="muted">Mean gateway latency per UTC day, across every provider. A mean hides the tail, so read it as a trend rather than a guarantee.</p>
+${areaChart(
+  days,
+  [{ values: latency, label: 'mean ms', stroke: '#4ade80', fill: 'rgba(74,222,128,0.11)' }],
+  `Mean latency in milliseconds per day over the last 14 days.`,
+  (n) => `${Math.round(n)}`
+)}
+${dayTable(days, [{ head: 'Mean ms', values: latency.map((n) => String(n)) }])}`
+
     const body = `
 <h1>Status</h1>
-<p class="lead">What is running, what it was built from, and how much of it is covered by tests.</p>
-<div class="grid">
-  <div class="card"><h3>API</h3><p><span class="pill ${db === 'up' ? 'ok' : 'warn'}">database ${esc(db)}</span></p></div>
-  <div class="card"><h3>Deployed commit</h3><p><code>${esc(sha)}</code></p></div>
-  <div class="card"><h3>Test suite</h3><p>${SUITE.tests} tests green, measured ${esc(SUITE.measuredOn)} with <code>${esc(SUITE.command)}</code>.</p></div>
+<p class="lead">What is running, what it was built from, and what the gateway has actually moved in the last 14 days. Every figure below is read from the platform's own records, not from a plan.</p>
+<div class="kpis">
+  <div class="kpi"><div class="k">API</div><div class="v"><span class="pill ${db === 'up' ? 'ok' : 'warn'}">database ${esc(db)}</span></div><div class="s">liveness probe only</div></div>
+  <div class="kpi"><div class="k">Requests · 14d</div><div class="v">${compact(totalReq)}</div><div class="s">served and refused</div></div>
+  <div class="kpi"><div class="k">Tokens · 14d</div><div class="v">${compact(totalIn + totalOut)}</div><div class="s">${compact(totalIn)} in · ${compact(totalOut)} out</div></div>
+  <div class="kpi"><div class="k">Credit · 14d</div><div class="v">${usd(creditIn)}</div><div class="s">${usd(creditOut)} spent</div></div>
+  <div class="kpi"><div class="k">Models</div><div class="v">${catalog}</div><div class="s">in the catalogue</div></div>
+  <div class="kpi"><div class="k">Accounts</div><div class="v">${compact(accounts)}</div><div class="s">${agentCount} agents registered</div></div>
+  <div class="kpi"><div class="k">Build</div><div class="v" style="font-size:15px;padding-top:5px"><code>${esc(sha)}</code></div><div class="s">${SUITE.tests} tests green</div></div>
 </div>
+${charts}
 <h2>Recent changes</h2>
 <table><thead><tr><th>Commit</th><th>Date</th><th>Change</th></tr></thead><tbody>${changed}</tbody></table>
-<p class="muted">A green suite is not a promise of correctness, only that the behaviour we thought to test still holds.</p>
+<p class="muted">A green suite is not a promise of correctness, only that the behaviour we thought to test still holds. The test suite was last measured ${esc(SUITE.measuredOn)} with <code>${esc(SUITE.command)}</code>.</p>
 <p><a href="/changelog">Full changelog</a></p>`
     return c.html(layout('Status', '/status', body))
   })

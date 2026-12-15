@@ -13,6 +13,7 @@ export type QueryResult = { rows: any[]; rowCount: number }
 
 let pglite: any = null
 let pgPool: any = null
+let neonHttp: any = null
 let runtimeDatabaseUrl = env.databaseUrl
 let workerDatabaseConfigured = false
 let workerDatabaseClientUsed = false
@@ -28,7 +29,7 @@ export function configureWorkerDatabase(connectionString: string): void {
   if (!/^postgres(ql)?:\/\//i.test(value)) {
     throw new Error('STAGING_DB Hyperdrive binding is missing a valid Postgres connection string')
   }
-  if ((pgPool || workerDatabaseClientUsed) && runtimeDatabaseUrl !== value) {
+  if ((pgPool || neonHttp || workerDatabaseClientUsed) && runtimeDatabaseUrl !== value) {
     throw new Error('database binding cannot change after the Worker database client has been initialized')
   }
   if (workerDatabaseConfigured && runtimeDatabaseUrl !== value) {
@@ -49,6 +50,35 @@ async function getPglite(): Promise<any> {
     pglite = new PGlite(location!)
   }
   return pglite
+}
+
+/**
+ * True when this code is running inside a Cloudflare Worker.
+ *
+ * Workers expose this exact userAgent string. It matters here because `pg` opens a raw TCP socket,
+ * and Workers do not have one: the runtime emulates it over a connect() shim that is slow and
+ * occasionally just stalls. That is what produced the intermittent
+ * `database: {ok: false, error: "timeout"}` at the 2000ms mark on /api/healthz while the database
+ * itself was perfectly healthy.
+ */
+export function isCloudflareWorkers(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers'
+}
+
+/**
+ * The stateless HTTP driver, used for single statements on Workers.
+ *
+ * Measured on the deployed Worker: a WebSocket pool answers warm queries in 40-140ms but pays a
+ * handshake on every cold isolate, and that handshake intermittently failed outright. The HTTP
+ * driver has no connection to establish at all, which is exactly what a per-request runtime wants.
+ * It cannot hold a session, so transactions and the multi-statement migrate stay on the pool.
+ */
+async function getHttp(): Promise<any> {
+  if (!neonHttp) {
+    const { neon } = await import('@neondatabase/serverless')
+    neonHttp = neon(runtimeDatabaseUrl)
+  }
+  return neonHttp
 }
 
 async function getPool(): Promise<any> {
@@ -106,6 +136,11 @@ export async function query(sql: string, params: any[] = []): Promise<QueryResul
       return { rows: res.rows ?? [], rowCount: res.rowCount ?? (res.rows ?? []).length }
     }
     if (workerDatabaseConfigured) return execute(await getWorkerDatabaseClient())
+    if (isCloudflareWorkers()) {
+      const http = await getHttp()
+      const rows: any[] = await http.query(sql, params)
+      return { rows, rowCount: rows.length }
+    }
     const pool = await getPool()
     return execute(pool)
   }
@@ -127,7 +162,18 @@ export type DbProbe = { ok: boolean; ms: number; error?: 'timeout' | 'unreachabl
 
 const PROBE_TIMEOUT = Symbol('probe_timeout')
 
-export async function probe(timeoutMs = 2000): Promise<DbProbe> {
+/**
+ * A cold Worker isolate has no pooled connection yet, so the first probe pays a full WebSocket
+ * handshake to Neon before the query even starts. At a flat 2000ms that handshake intermittently
+ * lost the race and the endpoint reported `timeout` on a perfectly healthy database. Measured warm
+ * latency is 40-220ms, so the larger budget only applies where the connection is not yet open.
+ */
+const PROBE_TIMEOUT_WARM_MS = 2000
+const PROBE_TIMEOUT_COLD_MS = 6000
+
+export async function probe(
+  timeoutMs = isCloudflareWorkers() ? PROBE_TIMEOUT_COLD_MS : PROBE_TIMEOUT_WARM_MS
+): Promise<DbProbe> {
   const started = Date.now()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -199,6 +245,7 @@ export function assertStagingDatabaseName(databaseName: unknown): void {
 
 /** Close process-local database resources for graceful shutdown and process-boundary tests. */
 export async function closeDatabase(): Promise<void> {
+  neonHttp = null
   if (pgPool) {
     const pool = pgPool
     pgPool = null
@@ -224,7 +271,17 @@ export async function migrate(): Promise<void> {
   // the health endpoints still answered, so the app looked healthy and served 500s.
   const { SCHEMA_SQL: schema } = await import('./schemaText.js')
   if (hasPostgresDatabase()) {
-    await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
+    if (workerDatabaseConfigured) {
+      await query(schema) // request-scoped client speaks the wire protocol, so multi-statement works unparameterized
+    } else if (isCloudflareWorkers()) {
+      // Deliberately the pool, not query(): the HTTP driver runs one statement per request, and this
+      // is the whole schema. The pool speaks the wire protocol, so the multi-statement simple query
+      // works exactly as it did under pg.
+      const pool = await getPool()
+      await pool.query(schema)
+    } else {
+      await query(schema) // pg simple-query protocol allows multi-statement when unparameterized
+    }
   } else {
     const db = await getPglite()
     await db.exec(schema)

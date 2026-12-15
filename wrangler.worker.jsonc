@@ -12,5 +12,10 @@
       "id": "422397ae2929427c87ad5f9a49d65f2d"
     }
   ],
+  // www.thirdeyeai.fs.kg is the canonical public address. Pages proxies to this Worker, so the Host
+  // the Worker sees is always the workers.dev name; pinning the real one is what lets SIWE ask the
+  // wallet to sign for www.thirdeyeai.fs.kg instead of an address no visitor recognises. It only
+  // leads when a pinned forwarded host actually arrives, so direct workers.dev access is unchanged.
+  "vars": { "SIWE_ALLOWED_DOMAINS": "www.thirdeyeai.fs.kg" },
   "previews": {}
 }

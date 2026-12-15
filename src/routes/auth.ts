@@ -102,10 +102,14 @@ export function requestHosts(c: any): string[] {
     .map((entry) => normalizeHost(entry))
     .filter((entry): entry is string => Boolean(entry))
   const out: string[] = []
+  // A pinned forwarded host is the visitor-facing name, so it leads: Pages proxies to the Worker, and
+  // there the Host is always the workers.dev name, which is not a domain any visitor should be asked
+  // to sign for. Host still anchors the list when nothing is pinned, because any same-origin fetch can
+  // set X-Forwarded-Host itself and pick its own domain.
+  const trustedForwarded = Boolean(forwarded && (forwarded === host || pinned.includes(forwarded)))
+  if (trustedForwarded) out.push(forwarded!)
   if (host) out.push(host)
-  if (forwarded && (forwarded === host || pinned.includes(forwarded)) && !out.includes(forwarded)) {
-    out.push(forwarded)
-  }
+  if (forwarded && trustedForwarded && !out.includes(forwarded)) out.push(forwarded)
   for (const domain of pinned) if (!out.includes(domain)) out.push(domain)
   return out
 }
