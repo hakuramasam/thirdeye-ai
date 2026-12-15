@@ -81,7 +81,7 @@ jobs:
           permission-pull-requests: write
           permission-checks: write
       - name: Publish exact-SHA QA check
-        if: always() && steps.app-credentials.outputs.available == 'true'
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success'
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
@@ -128,7 +128,7 @@ jobs:
             });
 
       - name: Submit formal QA review on exact current SHA
-        if: always() && steps.app-credentials.outputs.available == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
@@ -348,7 +348,7 @@ jobs:
           permission-pull-requests: write
           permission-checks: write
       - name: Publish exact-SHA SENTINEL check
-        if: always() && steps.app-credentials.outputs.available == 'true'
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success'
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
@@ -398,7 +398,7 @@ jobs:
             });
 
       - name: Submit formal SENTINEL review on exact current SHA
-        if: always() && steps.app-credentials.outputs.available == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
