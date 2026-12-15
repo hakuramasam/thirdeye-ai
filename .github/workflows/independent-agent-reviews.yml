@@ -16,7 +16,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
 
 concurrency:
   group: independent-agent-reviews-${{ github.event.pull_request.number || inputs.pr_number }}
@@ -78,10 +78,10 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: thirdeye-ai
           permission-contents: read
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-checks: write
       - name: Publish exact-SHA QA check
-        if: always() && steps.app-credentials.outputs.available == 'true'
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success'
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
@@ -126,6 +126,59 @@ jobs:
               conclusion,
               output: { title: 'Independent QA ' + conclusion, summary },
             });
+
+      - name: Submit formal QA review on exact current SHA
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          CONTRACTS_OUTCOME: ${{ steps.contracts.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          WORKER_BUNDLE_OUTCOME: ${{ steps.worker_bundle.outcome }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              contracts: process.env.CONTRACTS_OUTCOME,
+              typecheck: process.env.TYPECHECK_OUTCOME,
+              tests: process.env.TESTS_OUTCOME,
+              worker_bundle_dry_run: process.env.WORKER_BUNDLE_OUTCOME,
+            };
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const before = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (before.data.head.ref === 'feat/app-identity-formal-reviews') {
+              core.warning('Formal QA review withheld: reviewer workflow must not review its own implementation PR.');
+              return;
+            }
+            if (before.data.head.sha !== targetSha) {
+              core.warning('Formal QA review withheld: target SHA is stale; live head is ' + before.data.head.sha);
+              return;
+            }
+            const event = passed ? 'APPROVE' : 'REQUEST_CHANGES';
+            const body = [
+              'Independent QA review by thirdeye-qa.',
+              'Reviewed exact head SHA: ' + targetSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              passed ? 'QA gates passed for this exact SHA.' : 'QA gates did not all pass; changes are required.',
+            ].join('\n');
+            const submitted = await github.rest.pulls.createReview({
+              owner, repo, pull_number, commit_id: targetSha, event, body,
+            });
+            const after = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (after.data.head.sha !== targetSha) {
+              core.warning('QA review was anchored to the reviewed SHA, but the PR head moved immediately after submission. It is stale for the new head and must not be treated as approval.');
+            }
+            core.notice('Submitted ' + event + ' formal QA review id ' + submitted.data.id + ' for ' + targetSha);
 
   sentinel:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
@@ -296,10 +349,10 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: thirdeye-ai
           permission-contents: read
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-checks: write
       - name: Publish exact-SHA SENTINEL check
-        if: always() && steps.app-credentials.outputs.available == 'true'
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success'
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ env.TARGET_SHA }}
@@ -347,3 +400,59 @@ jobs:
               conclusion,
               output: { title: 'SENTINEL security review ' + conclusion, summary },
             });
+
+      - name: Submit formal SENTINEL review on exact current SHA
+        if: always() && steps.app-credentials.outputs.available == 'true' && steps.app-token.outcome == 'success' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.ref != 'feat/app-identity-formal-reviews')
+        uses: actions/github-script@v7
+        env:
+          TARGET_SHA: ${{ env.TARGET_SHA }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          JOB_OUTCOME: ${{ job.status }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          DEPENDENCY_GATE_OUTCOME: ${{ steps.dependency-gate.outcome }}
+          DIFF_OUTCOME: ${{ steps.diff-scan.outcome }}
+          INVARIANTS_OUTCOME: ${{ steps.invariants.outcome }}
+          AUDIT_SUMMARY: ${{ steps.audit-summary.outputs.summary }}
+          DEPENDENCY_DELTA: ${{ steps.dependency-gate.outputs.delta }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner, repo = context.repo.repo;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const targetSha = process.env.TARGET_SHA;
+            const outcomes = {
+              install: process.env.INSTALL_OUTCOME,
+              dependency_audit_gate: process.env.DEPENDENCY_GATE_OUTCOME,
+              diff_and_secret_scan: process.env.DIFF_OUTCOME,
+              security_invariants: process.env.INVARIANTS_OUTCOME,
+            };
+            const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
+            const before = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (before.data.head.ref === 'feat/app-identity-formal-reviews') {
+              core.warning('Formal SENTINEL review withheld: reviewer workflow must not review its own implementation PR.');
+              return;
+            }
+            if (before.data.head.sha !== targetSha) {
+              core.warning('Formal SENTINEL review withheld: target SHA is stale; live head is ' + before.data.head.sha);
+              return;
+            }
+            const event = passed ? 'APPROVE' : 'REQUEST_CHANGES';
+            const body = [
+              'Independent security and authority review by thirdeye-sentinel.',
+              'Reviewed exact head SHA: ' + targetSha,
+              '',
+              ...Object.entries(outcomes).map(([name, value]) => '- ' + name + ': ' + (value || 'not run')),
+              '',
+              process.env.AUDIT_SUMMARY || 'No dependency audit summary available.',
+              process.env.DEPENDENCY_DELTA || 'Dependency delta was not evaluated.',
+              '',
+              passed ? 'SENTINEL gates passed for this exact SHA.' : 'SENTINEL gates did not all pass; changes are required.',
+            ].join('\n');
+            const submitted = await github.rest.pulls.createReview({
+              owner, repo, pull_number, commit_id: targetSha, event, body,
+            });
+            const after = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (after.data.head.sha !== targetSha) {
+              core.warning('SENTINEL review was anchored to the reviewed SHA, but the PR head moved immediately after submission. It is stale for the new head and must not be treated as approval.');
+            }
+            core.notice('Submitted ' + event + ' formal SENTINEL review id ' + submitted.data.id + ' for ' + targetSha);
