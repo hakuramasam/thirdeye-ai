@@ -154,6 +154,10 @@ jobs:
             };
             const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
             const before = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (before.data.head.ref === 'feat/app-identity-formal-reviews') {
+              core.warning('Formal QA review withheld: reviewer workflow must not review its own implementation PR.');
+              return;
+            }
             if (before.data.head.sha !== targetSha) {
               core.warning('Formal QA review withheld: target SHA is stale; live head is ' + before.data.head.sha);
               return;
@@ -424,6 +428,10 @@ jobs:
             };
             const passed = process.env.JOB_OUTCOME === 'success' && Object.values(outcomes).every(v => v === 'success');
             const before = await github.rest.pulls.get({ owner, repo, pull_number });
+            if (before.data.head.ref === 'feat/app-identity-formal-reviews') {
+              core.warning('Formal SENTINEL review withheld: reviewer workflow must not review its own implementation PR.');
+              return;
+            }
             if (before.data.head.sha !== targetSha) {
               core.warning('Formal SENTINEL review withheld: target SHA is stale; live head is ' + before.data.head.sha);
               return;
