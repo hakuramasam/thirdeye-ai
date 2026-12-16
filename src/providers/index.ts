@@ -124,7 +124,9 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
     if (model.provider === 'mock') {
       apiKey = ''
     } else {
-      apiKey = env.providerKeys[providerName] || ''
+      apiKey = model.provider === 'crynux-as'
+        ? (process.env.CRYNUX_AS_API_KEY || env.providerKeys[providerName] || '')
+        : (env.providerKeys[providerName] || '')
       if (!apiKey) {
         throw new UpstreamError(
           `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
