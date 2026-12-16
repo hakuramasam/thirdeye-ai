@@ -41,6 +41,26 @@ describe('Crynux AS provider adapter', () => {
     assert.equal(result.usage.total_tokens, 5)
   })
 
+  it('preserves OpenAI-compatible tool calls for the gateway billing and response path', async () => {
+    const client = createCrynuxAsClient({
+      baseUrl: 'https://api.crynux-as.xyz/api/test-endpoint/v1',
+      apiKey: 'test-only-secret',
+      fetchImpl: async () => new Response(JSON.stringify({
+        id: 'crynux-tool-1',
+        choices: [{ message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"q":"x"}' } }],
+        }, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 4, completion_tokens: 3 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    })
+    const result = await client.chatCompletions({ model: 'test-model', messages: [] })
+    assert.equal(result.tool_calls?.[0]?.function?.name, 'lookup')
+    assert.equal(result.prompt_tokens, 4)
+    assert.equal(result.completion_tokens, 3)
+  })
+
   it('rejects missing credentials before making a network request', async () => {
     let called = false
     const client = createCrynuxAsClient({
