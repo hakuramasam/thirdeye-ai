@@ -5,6 +5,7 @@ import type { UserRow } from '../lib/types.js'
 import { callAnthropicChat, callAnthropicStream } from './anthropic.js'
 import { callMockChat, callMockStream } from './mock.js'
 import { callOpenAIChat, callOpenAIStream } from './openai.js'
+import { createCrynuxAsClient } from './crynux-as.js'
 
 export class UpstreamError extends Error {
   status: number
@@ -123,7 +124,9 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
     if (model.provider === 'mock') {
       apiKey = ''
     } else {
-      apiKey = env.providerKeys[providerName] || ''
+      apiKey = model.provider === 'crynux-as'
+        ? (process.env.CRYNUX_AS_API_KEY || env.providerKeys[providerName] || '')
+        : (env.providerKeys[providerName] || '')
       if (!apiKey) {
         throw new UpstreamError(
           `No API key available for provider ${providerName}. Add one in the dashboard (BYOK) or use a model the platform brokers.`,
@@ -137,6 +140,29 @@ export async function resolveProvider(user: UserRow, model: ModelRow): Promise<P
           }
         )
       }
+    }
+  }
+
+  if (model.provider === 'crynux-as') {
+    const baseUrl = process.env.CRYNUX_AS_BASE_URL || model.base_url || ''
+    if (!baseUrl) throw new UpstreamError('Crynux AS base URL is not configured', 503)
+    const client = createCrynuxAsClient({ baseUrl, apiKey })
+    return {
+      model,
+      byok,
+      async call(params: Record<string, any>, opts?: { timeoutMs?: number }) {
+        const result = await client.chatCompletions({ ...params, model: model.upstream_model }, opts?.timeoutMs)
+        return {
+          content: result.content,
+          prompt_tokens: result.prompt_tokens,
+          completion_tokens: result.completion_tokens,
+          tool_calls: result.tool_calls,
+          raw: result.raw,
+        }
+      },
+      async stream(params: Record<string, any>) {
+        return client.streamChatCompletions({ ...params, model: model.upstream_model })
+      },
     }
   }
 
