@@ -66,6 +66,12 @@ export function createCrynuxAsClient({
           ? data.usage.prompt_tokens : Math.ceil(JSON.stringify(params.messages || []).length / 4),
         completion_tokens: typeof data.usage?.completion_tokens === 'number'
           ? data.usage.completion_tokens : Math.ceil(String(content).length / 4),
+        usage: data.usage ?? {
+          prompt_tokens: typeof data.usage?.prompt_tokens === 'number'
+            ? data.usage.prompt_tokens : Math.ceil(JSON.stringify(params.messages || []).length / 4),
+          completion_tokens: typeof data.usage?.completion_tokens === 'number'
+            ? data.usage.completion_tokens : Math.ceil(String(content).length / 4),
+        },
         tool_calls: message.tool_calls,
         raw: data,
       }
